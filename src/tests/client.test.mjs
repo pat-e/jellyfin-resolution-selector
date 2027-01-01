@@ -184,15 +184,34 @@ describe('bitrate options', () => {
         assert.equal(values(undefined, undefined)[1], 120000000);
     });
 
-    it('keeps one step above the source', () => {
-        assert.deepEqual(values(5000000, 'h264'), [0, 6000000, 4000000, 3000000, 1500000, 720000, 420000]);
+    it('keeps home bitrates up to 20 Mbps available for low-bitrate sources and marks them Home', () => {
+        const options = client.getBitrateOptions(3000000, 'av1');
+        assert.deepEqual(options.map(o => [o.value, o.note]), [
+            [0, 'No limit'],
+            [20000000, 'Home'],
+            [15000000, 'Home'],
+            [10000000, 'Home'],
+            [8000000, 'Home'],
+            [6000000, undefined],
+            [4000000, undefined],
+            [3000000, undefined],
+            [1500000, undefined],
+            [720000, undefined],
+            [420000, undefined]
+        ]);
+    });
+
+    it('keeps one step above the source without Home tags above 20 Mbps', () => {
+        const options = client.getBitrateOptions(25000000, 'h264');
+        assert.equal(options[1].value, 40000000);
+        assert.ok(options.slice(1).every(o => o.note === undefined));
     });
 
     it('gives efficient codecs 50% headroom', () => {
         for (const codec of ['av1', 'hevc', 'vp9', 'AV1']) {
-            assert.equal(values(3800000, codec)[1], 6000000, codec);
+            assert.equal(values(16000000, codec)[1], 40000000, codec);
         }
-        assert.equal(values(3800000, 'h264')[1], 4000000);
+        assert.equal(values(16000000, 'h264')[1], 20000000);
         assert.equal(values(30000000, 'hevc')[1], 40000000, 'no headroom above 20 Mbps');
     });
 

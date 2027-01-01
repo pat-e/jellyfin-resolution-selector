@@ -35,7 +35,7 @@ The client then calls `playbackManager.setMaxStreamingBitrate`. It rebuilds the 
 
 Entries that are at or above the source resolution are dimmed because they do not change the current video.
 
-Bitrates follow Jellyfin's Quality menu: one step above the source and everything below it. HEVC, AV1 and VP9 sources get 50% headroom because a transcode to H.264 needs more data.
+Bitrates follow Jellyfin's Quality menu (one step above the source and everything below it, with 50% headroom for HEVC, AV1, and VP9 sources), and always keep options up to **20 Mbps** available for home/LAN playback so low-bitrate 4K AV1 files can still transcode with plenty of headroom. Bitrates above the source's normal step are marked **Home**.
 
 ## When the selector is hidden
 

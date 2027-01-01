@@ -35,6 +35,9 @@
         6000000, 4000000, 3000000, 1500000, 720000, 420000
     ];
 
+    // Always keep home/LAN bitrates up to 20 Mbps selectable even for low-bitrate AV1/HEVC files.
+    const HOME_BITRATE_FLOOR = 20000000;
+
     const EFFICIENT_CODECS = ['hevc', 'av1', 'vp9'];
 
     const PLAY_METHODS = {
@@ -153,22 +156,32 @@
     }
 
     /**
-     * Bitrate choices, filtered like jellyfin-web: Auto, one step above the source, and everything below.
-     * Efficient codecs get 50% headroom because a transcode to H.264 needs more bits.
+     * Bitrate choices: Auto, one step above the source (with 50% headroom for efficient codecs),
+     * and always at least up to HOME_BITRATE_FLOOR (20 Mbps) so low-bitrate 4K AV1/HEVC files can
+     * still be given high LAN transcode headroom. Options above the source's normal step are marked "Home".
      */
     function getBitrateOptions(sourceBitrate, codec) {
         let reference = sourceBitrate > 0 ? sourceBitrate : 0;
         let values = BITRATES;
+        let sourceTop = 0;
 
         if (reference && reference < BITRATES[0]) {
             if (EFFICIENT_CODECS.indexOf((codec || '').toLowerCase()) !== -1 && reference <= 20000000) {
                 reference *= 1.5;
             }
             const above = BITRATES.filter(b => b > reference).slice(-1);
-            values = above.concat(BITRATES.filter(b => b <= reference));
+            sourceTop = above.length ? above[0] : reference;
+            const ceiling = Math.max(sourceTop, HOME_BITRATE_FLOOR);
+            values = BITRATES.filter(b => b <= ceiling);
         }
 
-        return [{ value: 0, name: 'Auto' }].concat(values.map(b => ({ value: b, name: formatBitrate(b) })));
+        return [{ value: 0, name: 'Auto', note: 'No limit' }].concat(values.map(b => {
+            const option = { value: b, name: formatBitrate(b) };
+            if (sourceTop && b > sourceTop) {
+                option.note = 'Home';
+            }
+            return option;
+        }));
     }
 
     /** Value of the option jellyfin-web would mark as selected. */

@@ -1,7 +1,7 @@
 ---
 name: "Resolution Selector"
 guid: "6b9229d9-2ae7-4480-9f2e-fe431c35f7ba"
-version: "1.0.0.0"
+version: "1.0.1.0"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 overview: "Resolution and bitrate selector for the web video player"
@@ -14,4 +14,4 @@ owner: "pat-e"
 artifacts:
   - "Jellyfin.Plugin.ResolutionSelector.dll"
 changelog: >
-  Initial release.
+  Always keep bitrates up to 20 Mbps available for home/LAN playback even for low-bitrate AV1/HEVC files, and label Auto bitrate as "No limit" on LAN.
