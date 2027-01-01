@@ -1,0 +1,263 @@
+/* Resolution Selector. Colours follow Jellyfin's dark theme and its accent colour. */
+
+.btnResolutionSelector {
+    position: relative;
+}
+
+.btnResolutionSelector .rsBadge {
+    display: none;
+}
+
+/* With a limit set, the icon is replaced by a badge such as "1080p". */
+.btnResolutionSelector.rsActive .rsButtonIcon {
+    display: none;
+}
+
+.btnResolutionSelector.rsActive .rsBadge {
+    display: inline-block;
+    min-width: 2.6em;
+    padding: 0.35em 0.5em;
+    border-radius: 0.25em;
+    background: #00a4dc;
+    color: #fff;
+    font-size: 0.85em;
+    font-weight: 700;
+    line-height: 1.1;
+    text-align: center;
+}
+
+.rsContainer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 999999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: default;
+}
+
+.rsDialog {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    width: 30em;
+    max-width: calc(100vw - 24px);
+    max-height: calc(100vh - 24px);
+    border-radius: 0.4em;
+    background: #202020;
+    color: #fff;
+    font-size: 1rem;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+    animation: rsFadeIn 0.14s ease-out;
+}
+
+.rsDialog.rsAnchored {
+    position: absolute;
+}
+
+@keyframes rsFadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(0.5em);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .rsDialog {
+        animation: none;
+    }
+}
+
+.rsHeader {
+    flex-shrink: 0;
+    padding: 1em 1.2em 0.8em;
+}
+
+.rsTitle {
+    margin: 0;
+    font-size: 1.15em;
+    font-weight: 500;
+}
+
+.rsSource {
+    margin-top: 0.3em;
+    color: rgba(255, 255, 255, 0.7);
+    font-size: 0.9em;
+}
+
+.rsColumns {
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.rsColumn {
+    display: flex;
+    flex: 1 1 50%;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.rsColumn + .rsColumn {
+    border-left: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.rsColumnTitle {
+    flex-shrink: 0;
+    margin: 0;
+    padding: 0.8em 1.41em 0.4em;
+    color: rgba(255, 255, 255, 0.7);
+    font-size: 0.85em;
+    font-weight: 500;
+}
+
+.rsOptions {
+    position: relative;
+    flex: 1 1 auto;
+    max-height: 20em;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-bottom: 0.4em;
+    scrollbar-color: rgba(255, 255, 255, 0.3) transparent;
+    scrollbar-width: thin;
+}
+
+.rsOption {
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 2.6em;
+    margin: 0;
+    padding: 0.4em 1em 0.4em 0.7em;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.rsOptionName {
+    flex: 1 1 auto;
+    white-space: nowrap;
+}
+
+.rsOptionNote {
+    margin-left: 0.6em;
+    color: rgba(255, 255, 255, 0.6);
+    font-size: 0.8em;
+    white-space: nowrap;
+}
+
+.rsNoEffect .rsOptionName {
+    color: rgba(255, 255, 255, 0.6);
+}
+
+.rsCheck {
+    flex-shrink: 0;
+    width: 1.3em;
+    margin-right: 0.4em;
+    color: #00a4dc;
+    font-size: 1.2em;
+    visibility: hidden;
+}
+
+.rsOption[aria-checked="true"] .rsCheck {
+    visibility: visible;
+}
+
+.rsOption[aria-checked="true"] .rsOptionName {
+    color: #fff;
+    font-weight: 500;
+}
+
+@media (hover: hover) {
+    .rsOption:hover {
+        background: rgba(255, 255, 255, 0.08);
+    }
+}
+
+.rsOption:focus {
+    outline: none;
+}
+
+.rsOption:focus-visible,
+.layout-tv .rsOption:focus {
+    background: rgba(255, 255, 255, 0.14);
+    box-shadow: inset 0 0 0 2px #00a4dc;
+}
+
+.rsFooter {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.6em;
+    padding: 0.8em 1.2em;
+}
+
+.rsAction {
+    min-height: 2.5em;
+    margin: 0;
+    padding: 0.5em 1.1em;
+    border: 0;
+    border-radius: 0.2em;
+    background: rgba(255, 255, 255, 0.1);
+    color: #fff;
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.rsAction:focus {
+    outline: none;
+}
+
+.rsAction:focus-visible,
+.layout-tv .rsAction:focus {
+    box-shadow: 0 0 0 2px #202020, 0 0 0 4px #fff;
+}
+
+.rsReset {
+    margin-right: auto;
+}
+
+.rsApply {
+    background: #00a4dc;
+}
+
+.rsAction:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+/* Phones get a bottom sheet with larger touch targets. */
+@media (max-width: 40em) {
+    .rsContainer {
+        align-items: flex-end;
+    }
+
+    .rsDialog {
+        width: 100%;
+        max-width: 100%;
+        max-height: 85vh;
+        padding-bottom: env(safe-area-inset-bottom);
+        border-radius: 0.6em 0.6em 0 0;
+    }
+
+    .rsOption {
+        min-height: 3em;
+    }
+
+    .rsOptions {
+        max-height: none;
+    }
+}

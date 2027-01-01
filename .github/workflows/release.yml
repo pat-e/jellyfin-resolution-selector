@@ -1,0 +1,74 @@
+name: Release
+
+# The version comes from build.yaml. A pushed tag must match it; a manual run creates the tag.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Read version
+        run: |
+          version="$(sed -n 's/^version: "\(.*\)"$/\1/p' build.yaml)"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in build.yaml"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "ZIP=dist/Jellyfin.Plugin.ResolutionSelector_$version.zip" >> "$GITHUB_ENV"
+
+      - name: Test
+        run: |
+          dotnet test src/ResolutionSelector.slnx -c Release
+          node --test src/tests/client.test.mjs
+
+      - name: Package
+        run: src/scripts/package.sh
+
+      - name: Publish release
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            gh release upload "v$VERSION" "$ZIP" --clobber
+          else
+            gh release create "v$VERSION" "$ZIP" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
+          fi
+
+      - name: Update manifest on main
+        run: |
+          git fetch origin main
+          git checkout -B main origin/main
+          # main may already be ahead, so describe the release with the files it was built from.
+          git checkout "$GITHUB_SHA" -- build.yaml
+          python3 src/scripts/update_manifest.py "$ZIP"
+          git restore --staged --worktree --source=HEAD build.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json
+          if git diff --cached --quiet; then
+            echo "manifest.json is already up to date"
+          else
+            git commit -m "Update manifest for v$VERSION"
+            git push origin main
+          fi

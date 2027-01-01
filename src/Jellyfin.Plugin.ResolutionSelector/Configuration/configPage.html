@@ -1,0 +1,141 @@
+<div id="ResolutionSelectorConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
+    <div data-role="content">
+        <div class="content-primary">
+            <div class="sectionTitleContainer flex align-items-center">
+                <h2 class="sectionTitle">Resolution Selector</h2>
+            </div>
+            <p>Lets each viewer cap the resolution and bitrate of a video from the web player. The choice is stored in the viewer's browser.</p>
+
+            <div class="verticalSection">
+                <h3 class="sectionTitle">Status</h3>
+                <div class="rsStatusList" aria-live="polite">
+                    <div class="listItem"><div class="listItemBody">Loading…</div></div>
+                </div>
+            </div>
+
+            <form class="rsConfigForm">
+                <div class="verticalSection">
+                    <h3 class="sectionTitle">Settings</h3>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input type="checkbox" is="emby-checkbox" class="rsEnabled" />
+                            <span>Enable the selector</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">Adds the selector to the web client.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input type="checkbox" is="emby-checkbox" class="rsShowOsdButton" />
+                            <span>Show a button in the player controls</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">Placed next to the settings gear. Shows the active resolution limit.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input type="checkbox" is="emby-checkbox" class="rsShowInSettingsMenu" />
+                            <span>Show Resolution in the player settings menu</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">Placed below Quality in the gear menu.</div>
+                    </div>
+                    <p class="fieldDescription">Viewers see changes after they reload the web client.</p>
+                </div>
+                <button is="emby-button" type="submit" class="raised button-submit block emby-button"><span>Save</span></button>
+            </form>
+        </div>
+    </div>
+
+    <script type="text/javascript">
+        (function () {
+            var pluginId = '6b9229d9-2ae7-4480-9f2e-fe431c35f7ba';
+            var page = document.querySelector('#ResolutionSelectorConfigPage');
+            var fields = {
+                Enabled: page.querySelector('.rsEnabled'),
+                ShowOsdButton: page.querySelector('.rsShowOsdButton'),
+                ShowInSettingsMenu: page.querySelector('.rsShowInSettingsMenu')
+            };
+
+            function renderStatus(rows) {
+                var list = page.querySelector('.rsStatusList');
+                list.textContent = '';
+                rows.forEach(function (row) {
+                    var item = document.createElement('div');
+                    item.className = 'listItem';
+
+                    var icon = document.createElement('span');
+                    icon.className = 'material-icons listItemIcon listItemIcon-transparent ' + (row.ok ? 'check_circle' : 'error');
+                    icon.style.color = row.ok ? '#52b54b' : '#cc3333';
+                    icon.setAttribute('aria-hidden', 'true');
+
+                    var body = document.createElement('div');
+                    body.className = 'listItemBody';
+                    var title = document.createElement('div');
+                    title.className = 'listItemBodyText';
+                    title.textContent = row.title;
+                    var detail = document.createElement('div');
+                    detail.className = 'listItemBodyText secondary';
+                    detail.textContent = row.detail;
+                    body.appendChild(title);
+                    body.appendChild(detail);
+
+                    item.appendChild(icon);
+                    item.appendChild(body);
+                    list.appendChild(item);
+                });
+            }
+
+            function loadStatus() {
+                return ApiClient.getJSON(ApiClient.getUrl('ResolutionSelector/status')).then(function (status) {
+                    renderStatus([
+                        {
+                            ok: status.fileTransformationDetected,
+                            title: 'File Transformation',
+                            detail: status.fileTransformationDetected
+                                ? 'Installed'
+                                : 'Not found. Install the File Transformation plugin and restart Jellyfin.'
+                        },
+                        {
+                            ok: status.transformationRegistered,
+                            title: 'Web client integration',
+                            detail: status.transformationRegistered
+                                ? 'Active'
+                                : 'Not active. ' + (status.lastError || '')
+                        },
+                        { ok: true, title: 'Plugin version', detail: status.version }
+                    ]);
+                }, function () {
+                    renderStatus([{ ok: false, title: 'Status unavailable', detail: 'The server did not return the plugin status. Check the Jellyfin log.' }]);
+                });
+            }
+
+            function loadConfig() {
+                Dashboard.showLoadingMsg();
+                return ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                    Object.keys(fields).forEach(function (key) {
+                        fields[key].checked = config[key];
+                    });
+                }).finally(function () {
+                    Dashboard.hideLoadingMsg();
+                });
+            }
+
+            page.addEventListener('pageshow', function () {
+                loadStatus();
+                loadConfig();
+            });
+
+            page.querySelector('.rsConfigForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                Dashboard.showLoadingMsg();
+                ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                    Object.keys(fields).forEach(function (key) {
+                        config[key] = fields[key].checked;
+                    });
+                    return ApiClient.updatePluginConfiguration(pluginId, config);
+                }).then(Dashboard.processPluginConfigurationUpdateResult, function () {
+                    Dashboard.hideLoadingMsg();
+                    Dashboard.alert('The settings could not be saved.');
+                });
+            });
+        })();
+    </script>
+</div>

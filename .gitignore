@@ -1,0 +1,11 @@
+bin/
+obj/
+dist/
+.vs/
+.vscode/
+.idea/
+.work/
+TestResults/
+node_modules/
+__pycache__/
+*.user

@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Jellyfin.Plugin.ResolutionSelector/Jellyfin.Plugin.ResolutionSelector.csproj" />
+  <Project Path="tests/Jellyfin.Plugin.ResolutionSelector.Tests/Jellyfin.Plugin.ResolutionSelector.Tests.csproj" />
+</Solution>

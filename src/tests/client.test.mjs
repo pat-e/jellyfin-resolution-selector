@@ -1,0 +1,321 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { describe, it } from 'node:test';
+
+const client = createRequire(import.meta.url)('../Jellyfin.Plugin.ResolutionSelector/Web/resolution-selector.js');
+
+function createStorage(initial = {}) {
+    const data = new Map(Object.entries(initial));
+    return {
+        getItem: key => (data.has(key) ? data.get(key) : null),
+        setItem: (key, value) => data.set(key, String(value)),
+        removeItem: key => data.delete(key),
+        dump: () => Object.fromEntries(data)
+    };
+}
+
+function createEvents() {
+    const calls = [];
+    return {
+        calls,
+        on(obj, type) { calls.push(['on', obj, type]); return 'on-result'; },
+        off(obj, type) { calls.push(['off', obj, type]); },
+        trigger(obj, type, args) { calls.push(['trigger', obj, type, args]); }
+    };
+}
+
+function createManager(overrides = {}) {
+    const calls = [];
+    const player = { isLocalPlayer: true };
+    return {
+        calls,
+        player,
+        getCurrentPlayer: () => player,
+        currentMediaSource: () => ({
+            SupportsTranscoding: true,
+            MediaStreams: [
+                { Type: 'Audio', BitRate: 128000 },
+                { Type: 'Video', Width: 3840, Height: 2160, Codec: 'av1', BitRate: 3800000 }
+            ]
+        }),
+        getSupportedCommands: () => ['SetMaxStreamingBitrate'],
+        playMethod: () => 'DirectPlay',
+        enableAutomaticBitrateDetection: () => true,
+        getMaxStreamingBitrate: () => 42000000,
+        setMaxStreamingBitrate: (options, target) => calls.push({ options, target }),
+        ...overrides
+    };
+}
+
+describe('captureFromEvents', () => {
+    it('captures playbackManager when Events is assigned later', () => {
+        const win = {};
+        const captured = [];
+        client.captureFromEvents(win, pm => captured.push(pm));
+
+        const events = createEvents();
+        win.Events = events;
+        assert.equal(win.Events, events, 'the original object must stay in place');
+
+        const manager = createManager();
+        events.on({}, 'unrelated');
+        assert.equal(captured.length, 0);
+        assert.equal(events.on(manager, 'playbackstart'), 'on-result');
+        assert.deepEqual(captured, [manager]);
+    });
+
+    it('captures through trigger when Events already exists', () => {
+        const events = createEvents();
+        const manager = createManager();
+        const captured = [];
+        client.captureFromEvents({ Events: events }, pm => captured.push(pm));
+        events.trigger(manager, 'playerchange', [1]);
+
+        assert.deepEqual(captured, [manager]);
+        assert.deepEqual(events.calls, [['trigger', manager, 'playerchange', [1]]]);
+    });
+
+    it('captures once and then restores the original methods', () => {
+        const events = createEvents();
+        const { on, off, trigger } = events;
+        let count = 0;
+        client.captureFromEvents({ Events: events }, () => count++);
+        events.on(createManager(), 'a');
+        events.on(createManager(), 'b');
+
+        assert.equal(count, 1);
+        assert.deepEqual([events.on, events.off, events.trigger], [on, off, trigger]);
+    });
+
+    it('keeps a wrapper that another plugin added on top', () => {
+        const events = createEvents();
+        client.captureFromEvents({ Events: events }, () => {});
+        const ours = events.on;
+        const theirs = function (...args) { return ours.apply(this, args); };
+        events.on = theirs;
+        events.on(createManager(), 'a');
+        assert.equal(events.on, theirs);
+    });
+
+    it('chains an accessor defined by another plugin', () => {
+        const win = {};
+        let stored;
+        Object.defineProperty(win, 'Events', { configurable: true, get: () => stored, set: v => { stored = v; } });
+        const captured = [];
+        client.captureFromEvents(win, pm => captured.push(pm));
+        const events = createEvents();
+        win.Events = events;
+
+        assert.equal(stored, events);
+        assert.equal(win.Events, events);
+        events.on(createManager(), 'a');
+        assert.equal(captured.length, 1);
+    });
+
+    it('tolerates null targets', () => {
+        const events = createEvents();
+        client.captureFromEvents({ Events: events }, () => assert.fail());
+        events.on(null, 'a');
+        events.trigger(undefined, 'a');
+        assert.equal(events.calls.length, 2);
+    });
+});
+
+describe('stored limit', () => {
+    it('writes the keys jellyfin-web reads', () => {
+        const storage = createStorage();
+        client.writeLimit(storage, 1920);
+        assert.deepEqual(storage.dump(), { maxVideoWidth: '1920', limitSupportedVideoResolution: 'true' });
+        assert.equal(client.readLimit(storage), 1920);
+    });
+
+    it('Auto disables the limit', () => {
+        const storage = createStorage({ maxVideoWidth: '1280', limitSupportedVideoResolution: 'true' });
+        client.writeLimit(storage, 0);
+        assert.deepEqual(storage.dump(), { maxVideoWidth: '0', limitSupportedVideoResolution: 'false' });
+        assert.equal(client.readLimit(storage), 0);
+    });
+
+    it('ignores a width that is not enforced, garbage, and blocked storage', () => {
+        assert.equal(client.readLimit(createStorage({ maxVideoWidth: '1920' })), 0);
+        assert.equal(client.readLimit(createStorage({ maxVideoWidth: 'x', limitSupportedVideoResolution: 'true' })), 0);
+        assert.equal(client.readLimit({ getItem() { throw new Error('denied'); } }), 0);
+    });
+});
+
+describe('resolution options', () => {
+    it('marks the source and everything above it', () => {
+        const options = client.getResolutionOptions(1920, 0);
+        assert.deepEqual(options.map(o => [o.value, o.note]), [
+            [0, 'No limit'], [3840, 'Above source'], [2560, 'Above source'], [1920, 'Source'],
+            [1280, undefined], [852, undefined], [640, undefined]
+        ]);
+    });
+
+    it('marks nothing when the source is unknown or larger than every preset', () => {
+        for (const width of [0, 7680]) {
+            assert.ok(client.getResolutionOptions(width, 0).every(o => !o.noEffect));
+        }
+    });
+
+    it('matches a source between two presets to the next larger one', () => {
+        const source = client.getResolutionOptions(1916, 0).find(o => o.note === 'Source');
+        assert.equal(source.value, 1920);
+    });
+
+    it('lists limits that were set in the Jellyfin settings', () => {
+        assert.deepEqual(client.getResolutionOptions(3840, 7680).slice(0, 2).map(o => o.name), ['Auto', '8K']);
+        assert.ok(client.getResolutionOptions(3840, -1).some(o => o.value === -1 && o.name === 'Screen'));
+    });
+
+    it('formats the badge', () => {
+        assert.deepEqual(
+            [0, 3840, 2560, 1920, 1280, 852, 640, 7680, -1, 1000].map(client.formatLimit),
+            ['Auto', '4K', '1440p', '1080p', '720p', '480p', '360p', '8K', 'Screen', '1000px']
+        );
+    });
+});
+
+describe('bitrate options', () => {
+    const values = (bitrate, codec) => client.getBitrateOptions(bitrate, codec).map(o => o.value);
+
+    it('lists everything when the source bitrate is unknown', () => {
+        assert.equal(values(0, 'h264').length, 15);
+        assert.equal(values(undefined, undefined)[1], 120000000);
+    });
+
+    it('keeps one step above the source', () => {
+        assert.deepEqual(values(5000000, 'h264'), [0, 6000000, 4000000, 3000000, 1500000, 720000, 420000]);
+    });
+
+    it('gives efficient codecs 50% headroom', () => {
+        for (const codec of ['av1', 'hevc', 'vp9', 'AV1']) {
+            assert.equal(values(3800000, codec)[1], 6000000, codec);
+        }
+        assert.equal(values(3800000, 'h264')[1], 4000000);
+        assert.equal(values(30000000, 'hevc')[1], 40000000, 'no headroom above 20 Mbps');
+    });
+
+    it('lists everything for very high bitrates', () => {
+        assert.equal(values(150000000, 'hevc').length, 15);
+    });
+
+    it('finds the selected option like jellyfin-web', () => {
+        const options = client.getBitrateOptions(8000000, 'h264');
+        assert.equal(client.findSelectedBitrate(options, true, 8000000), 0);
+        assert.equal(client.findSelectedBitrate(options, false, 8000000), 8000000);
+        assert.equal(client.findSelectedBitrate(options, false, 5000000), 4000000);
+        assert.equal(client.findSelectedBitrate(options, false, 100000), 420000);
+    });
+
+    it('shows the detected bitrate only when it is meaningful', () => {
+        assert.equal(client.formatDetectedBitrate({ isAutomatic: true, maxBitrate: 42000000 }), '42 Mbps');
+        assert.equal(client.formatDetectedBitrate({ isAutomatic: true, maxBitrate: 2147483647 }), '');
+        assert.equal(client.formatDetectedBitrate({ isAutomatic: false, maxBitrate: 4000000 }), '');
+    });
+
+    it('formats bitrates', () => {
+        assert.deepEqual([120000000, 1500000, 720000, 3812345, 0].map(client.formatBitrate), ['120 Mbps', '1.5 Mbps', '720 kbps', '3.8 Mbps', '']);
+    });
+});
+
+describe('readPlayback', () => {
+    it('describes the source', () => {
+        const playback = client.readPlayback(createManager());
+        assert.equal(client.formatSource(playback), '3840×2160 · AV1 · 3.8 Mbps · Direct Play');
+        assert.equal(client.formatSource({ ...playback, playMethod: 'Transcode' }), '3840×2160 · AV1 · 3.8 Mbps · Transcoding');
+        assert.equal(client.formatSource({}), '');
+    });
+
+    it('returns null when the selector does not apply', () => {
+        const cases = {
+            'no manager': null,
+            'no player': createManager({ getCurrentPlayer: () => null }),
+            'remote player': createManager({ getCurrentPlayer: () => ({ isLocalPlayer: false }) }),
+            'no media': createManager({ currentMediaSource: () => null }),
+            'no transcoding': createManager({ currentMediaSource: () => ({ SupportsTranscoding: false, MediaStreams: [{ Type: 'Video' }] }) }),
+            'audio only': createManager({ currentMediaSource: () => ({ SupportsTranscoding: true, MediaStreams: [{ Type: 'Audio' }] }) }),
+            'no bitrate command': createManager({ getSupportedCommands: () => [] }),
+            'throws': createManager({ currentMediaSource: () => { throw new Error('no player data'); } })
+        };
+        for (const [name, manager] of Object.entries(cases)) {
+            assert.equal(client.readPlayback(manager), null, name);
+        }
+    });
+});
+
+describe('applySelection', () => {
+    it('stores the limit before restarting the stream once', () => {
+        const storage = createStorage();
+        let limitAtCall;
+        const calls = [];
+        const manager = createManager({
+            setMaxStreamingBitrate(options, player) {
+                limitAtCall = client.readLimit(storage);
+                calls.push({ options, player });
+            }
+        });
+        client.applySelection(manager, storage, client.readPlayback(manager), 1920, 4000000);
+
+        assert.equal(limitAtCall, 1920);
+        assert.deepEqual(calls, [{ options: { enableAutomaticBitrateDetection: false, maxBitrate: 4000000 }, player: manager.player }]);
+    });
+
+    it('keeps the exact current bitrate setting when only the resolution changes', () => {
+        const automatic = createManager();
+        client.applySelection(automatic, createStorage(), client.readPlayback(automatic), 1280, undefined);
+        assert.deepEqual(automatic.calls[0].options, { enableAutomaticBitrateDetection: true, maxBitrate: 0 });
+
+        const manual = createManager({ enableAutomaticBitrateDetection: () => false, getMaxStreamingBitrate: () => 5123456 });
+        client.applySelection(manual, createStorage(), client.readPlayback(manual), 1280, undefined);
+        assert.deepEqual(manual.calls[0].options, { enableAutomaticBitrateDetection: false, maxBitrate: 5123456 });
+    });
+
+    it('resets both to Auto', () => {
+        const storage = createStorage({ maxVideoWidth: '1280', limitSupportedVideoResolution: 'true' });
+        const manager = createManager({ enableAutomaticBitrateDetection: () => false });
+        client.applySelection(manager, storage, client.readPlayback(manager), 0, 0);
+        assert.equal(client.readLimit(storage), 0);
+        assert.deepEqual(manager.calls[0].options, { enableAutomaticBitrateDetection: true, maxBitrate: 0 });
+    });
+
+    it('leaves the stored width alone when only the bitrate changes', () => {
+        const storage = createStorage({ maxVideoWidth: '-1' });
+        const manager = createManager();
+        client.applySelection(manager, storage, client.readPlayback(manager), 0, 3000000);
+        assert.deepEqual(storage.dump(), { maxVideoWidth: '-1' });
+    });
+
+    it('restores the previous limit if the switch fails', () => {
+        const storage = createStorage({ maxVideoWidth: '1280' });
+        const manager = createManager({ setMaxStreamingBitrate() { throw new Error('no item'); } });
+        assert.throws(() => client.applySelection(manager, storage, client.readPlayback(manager), 1920, 0), /no item/);
+        assert.deepEqual(storage.dump(), { maxVideoWidth: '1280' });
+    });
+});
+
+describe('configuration', () => {
+    it('derives the base path from the script URL', () => {
+        assert.equal(client.getBasePath('https://h/ResolutionSelector/client.js?v=1.0.0.0'), 'https://h');
+        assert.equal(client.getBasePath('https://h:8096/jellyfin/ResolutionSelector/client.js'), 'https://h:8096/jellyfin');
+        assert.equal(client.getBasePath(''), '..');
+    });
+
+    it('loads settings', async () => {
+        const urls = [];
+        const config = await client.loadConfig(async url => {
+            urls.push(url);
+            return { ok: true, json: async () => ({ enabled: true, showOsdButton: false, showInSettingsMenu: true }) };
+        }, 'https://h/base');
+        assert.deepEqual(urls, ['https://h/base/ResolutionSelector/config']);
+        assert.deepEqual(config, { enabled: true, showOsdButton: false, showInSettingsMenu: true });
+    });
+
+    it('falls back to defaults', async t => {
+        t.mock.method(console, 'warn', () => {});
+        const defaults = { enabled: true, showOsdButton: true, showInSettingsMenu: true };
+        assert.deepEqual(await client.loadConfig(async () => { throw new Error('offline'); }, ''), defaults);
+        assert.deepEqual(await client.loadConfig(async () => ({ ok: false, status: 404 }), ''), defaults);
+        assert.deepEqual(await client.loadConfig(() => { throw new Error('sync'); }, ''), defaults);
+    });
+});

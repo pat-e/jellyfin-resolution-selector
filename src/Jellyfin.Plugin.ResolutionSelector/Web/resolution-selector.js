@@ -1,0 +1,894 @@
+/*
+ * Resolution Selector for the Jellyfin web client.
+ * Loaded from <head> before Jellyfin's deferred bundles. Under Node the core logic is exported for tests instead.
+ * Sticks to ES2017 syntax because Jellyfin also runs in older TV browsers.
+ */
+(function (root, factory) {
+    'use strict';
+
+    if (typeof module === 'object' && module.exports) {
+        module.exports = factory();
+    } else {
+        factory().start(root);
+    }
+}(typeof window === 'undefined' ? globalThis : window, function () {
+    'use strict';
+
+    const LOG_PREFIX = '[ResolutionSelector]';
+
+    // Keys owned by jellyfin-web (appSettings.maxVideoWidth / limitSupportedVideoResolution).
+    const KEY_WIDTH = 'maxVideoWidth';
+    const KEY_LIMIT = 'limitSupportedVideoResolution';
+
+    const RESOLUTIONS = [
+        { width: 3840, name: '4K' },
+        { width: 2560, name: '1440p' },
+        { width: 1920, name: '1080p' },
+        { width: 1280, name: '720p' },
+        { width: 852, name: '480p' },
+        { width: 640, name: '360p' }
+    ];
+
+    // Same list as jellyfin-web's qualityOptions.js.
+    const BITRATES = [
+        120000000, 80000000, 60000000, 40000000, 20000000, 15000000, 10000000, 8000000,
+        6000000, 4000000, 3000000, 1500000, 720000, 420000
+    ];
+
+    const EFFICIENT_CODECS = ['hevc', 'av1', 'vp9'];
+
+    const PLAY_METHODS = {
+        DirectPlay: 'Direct Play',
+        DirectStream: 'Direct Stream',
+        Transcode: 'Transcoding'
+    };
+
+    // ---------------------------------------------------------------- formatting
+
+    function formatBitrate(bitrate) {
+        if (!(bitrate > 0)) {
+            return '';
+        }
+        if (bitrate >= 1000000) {
+            return (Math.round(bitrate / 100000) / 10) + ' Mbps';
+        }
+        return Math.round(bitrate / 1000) + ' kbps';
+    }
+
+    /** Bitrate behind Auto. On a LAN jellyfin-web stores a huge placeholder, which is not worth showing. */
+    function formatDetectedBitrate(playback) {
+        return playback.isAutomatic && playback.maxBitrate <= BITRATES[0] ? formatBitrate(playback.maxBitrate) : '';
+    }
+
+    /** Label for a limit width. 0 is no limit; jellyfin-web uses -1 for "screen resolution". */
+    function formatLimit(width) {
+        if (!width) {
+            return 'Auto';
+        }
+        if (width < 0) {
+            return 'Screen';
+        }
+        const preset = RESOLUTIONS.find(r => r.width === width);
+        if (preset) {
+            return preset.name;
+        }
+        return width === 7680 ? '8K' : width + 'px';
+    }
+
+    /** For example "3840×2160 · AV1 · 3.8 Mbps · Direct Play". */
+    function formatSource(source) {
+        const parts = [];
+        if (source.width && source.height) {
+            parts.push(source.width + '×' + source.height);
+        }
+        if (source.codec) {
+            parts.push(source.codec.toUpperCase());
+        }
+        if (source.bitrate) {
+            parts.push(formatBitrate(source.bitrate));
+        }
+        if (source.playMethod) {
+            parts.push(PLAY_METHODS[source.playMethod] || source.playMethod);
+        }
+        return parts.join(' · ');
+    }
+
+    // ---------------------------------------------------------------- stored limit
+
+    /** Returns the enforced width limit, or 0 when direct play is unrestricted. */
+    function readLimit(storage) {
+        try {
+            if (storage.getItem(KEY_LIMIT) !== 'true') {
+                return 0;
+            }
+            return parseInt(storage.getItem(KEY_WIDTH) || '0', 10) || 0;
+        } catch (err) {
+            return 0;
+        }
+    }
+
+    function writeLimit(storage, width) {
+        storage.setItem(KEY_WIDTH, String(width || 0));
+        storage.setItem(KEY_LIMIT, width ? 'true' : 'false');
+    }
+
+    function snapshotLimit(storage) {
+        return [KEY_WIDTH, KEY_LIMIT].map(key => [key, storage.getItem(key)]);
+    }
+
+    function restoreLimit(storage, snapshot) {
+        snapshot.forEach(([key, value]) => {
+            if (value === null) {
+                storage.removeItem(key);
+            } else {
+                storage.setItem(key, value);
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- options
+
+    /**
+     * Resolution choices. `note` tells which one matches the source and which ones are larger than it.
+     * A limit set elsewhere that is not one of our presets gets its own entry.
+     */
+    function getResolutionOptions(sourceWidth, currentLimit) {
+        const options = RESOLUTIONS.map(r => ({ value: r.width, name: r.name }));
+        if (currentLimit && !options.some(o => o.value === currentLimit)) {
+            options.push({ value: currentLimit, name: formatLimit(currentLimit) });
+            options.sort((a, b) => (b.value < 0 ? Infinity : b.value) - (a.value < 0 ? Infinity : a.value));
+        }
+
+        if (sourceWidth > 0) {
+            const fitting = options.filter(o => o.value >= sourceWidth);
+            const sourceOption = fitting[fitting.length - 1];
+            fitting.forEach(o => {
+                o.noEffect = true;
+                o.note = o === sourceOption ? 'Source' : 'Above source';
+            });
+        }
+
+        options.unshift({ value: 0, name: 'Auto', note: 'No limit' });
+        return options;
+    }
+
+    /**
+     * Bitrate choices, filtered like jellyfin-web: Auto, one step above the source, and everything below.
+     * Efficient codecs get 50% headroom because a transcode to H.264 needs more bits.
+     */
+    function getBitrateOptions(sourceBitrate, codec) {
+        let reference = sourceBitrate > 0 ? sourceBitrate : 0;
+        let values = BITRATES;
+
+        if (reference && reference < BITRATES[0]) {
+            if (EFFICIENT_CODECS.indexOf((codec || '').toLowerCase()) !== -1 && reference <= 20000000) {
+                reference *= 1.5;
+            }
+            const above = BITRATES.filter(b => b > reference).slice(-1);
+            values = above.concat(BITRATES.filter(b => b <= reference));
+        }
+
+        return [{ value: 0, name: 'Auto' }].concat(values.map(b => ({ value: b, name: formatBitrate(b) })));
+    }
+
+    /** Value of the option jellyfin-web would mark as selected. */
+    function findSelectedBitrate(options, isAutomatic, maxBitrate) {
+        if (isAutomatic || !maxBitrate) {
+            return 0;
+        }
+        const match = options.find(o => o.value > 0 && o.value <= maxBitrate);
+        return match ? match.value : options[options.length - 1].value;
+    }
+
+    // ---------------------------------------------------------------- playbackManager
+
+    function isPlaybackManager(obj) {
+        return !!obj
+            && typeof obj.setMaxStreamingBitrate === 'function'
+            && typeof obj.getMaxStreamingBitrate === 'function'
+            && typeof obj.currentMediaSource === 'function';
+    }
+
+    /**
+     * Watches calls on the global Events object until one is made on playbackManager, which is not exposed
+     * otherwise. Works whether window.Events already exists or is assigned later.
+     */
+    function captureFromEvents(win, onCapture) {
+        let captured = false;
+        const patches = [];
+
+        function inspect(obj) {
+            if (captured || !isPlaybackManager(obj)) {
+                return;
+            }
+            captured = true;
+            // Leave a method alone if someone else wrapped it after us.
+            patches.forEach(p => {
+                if (p.events[p.name] === p.wrapper) {
+                    p.events[p.name] = p.original;
+                }
+            });
+            onCapture(obj);
+        }
+
+        function patch(events) {
+            if (captured || !events || patches.some(p => p.events === events)) {
+                return;
+            }
+            ['on', 'off', 'trigger'].forEach(name => {
+                const original = events[name];
+                if (typeof original !== 'function') {
+                    return;
+                }
+                const wrapper = function (obj) {
+                    try {
+                        inspect(obj);
+                    } catch (err) {
+                        console.error(LOG_PREFIX, err);
+                    }
+                    return original.apply(this, arguments);
+                };
+                events[name] = wrapper;
+                patches.push({ events, name, original, wrapper });
+            });
+        }
+
+        if (win.Events) {
+            patch(win.Events);
+        }
+
+        const existing = Object.getOwnPropertyDescriptor(win, 'Events');
+        if (existing && !existing.configurable) {
+            return;
+        }
+
+        const chained = existing && (existing.get || existing.set) ? existing : null;
+        let value = chained ? undefined : win.Events;
+        Object.defineProperty(win, 'Events', {
+            configurable: true,
+            enumerable: true,
+            get() {
+                return chained ? chained.get && chained.get.call(win) : value;
+            },
+            set(events) {
+                if (chained) {
+                    if (chained.set) {
+                        chained.set.call(win, events);
+                    }
+                } else {
+                    value = events;
+                }
+                patch(events);
+            }
+        });
+    }
+
+    /** Current video and playback state, or null when the selector does not apply. */
+    function readPlayback(playbackManager) {
+        if (!playbackManager) {
+            return null;
+        }
+
+        try {
+            const player = typeof playbackManager.getCurrentPlayer === 'function' ? playbackManager.getCurrentPlayer() : undefined;
+            // The limit lives in this browser's device profile, so it cannot affect a remote player.
+            if (!player || player.isLocalPlayer === false) {
+                return null;
+            }
+
+            const mediaSource = playbackManager.currentMediaSource(player);
+            if (!mediaSource || !mediaSource.SupportsTranscoding) {
+                return null;
+            }
+
+            if (typeof playbackManager.getSupportedCommands === 'function'
+                && playbackManager.getSupportedCommands(player).indexOf('SetMaxStreamingBitrate') === -1) {
+                return null;
+            }
+
+            const video = (mediaSource.MediaStreams || []).find(s => s.Type === 'Video');
+            if (!video) {
+                return null;
+            }
+
+            return {
+                player,
+                width: video.Width || 0,
+                height: video.Height || 0,
+                codec: video.Codec || '',
+                bitrate: video.BitRate || 0,
+                playMethod: typeof playbackManager.playMethod === 'function' ? playbackManager.playMethod(player) : '',
+                isAutomatic: typeof playbackManager.enableAutomaticBitrateDetection === 'function'
+                    ? !!playbackManager.enableAutomaticBitrateDetection(player)
+                    : false,
+                maxBitrate: playbackManager.getMaxStreamingBitrate(player) || 0
+            };
+        } catch (err) {
+            console.debug(LOG_PREFIX, 'playback state unavailable', err);
+            return null;
+        }
+    }
+
+    /**
+     * Stores the limit and restarts the stream once at the current position. setMaxStreamingBitrate always
+     * rebuilds the device profile, which is what makes the new limit take effect.
+     * `bitrate` is 0 for Auto, or undefined to keep the current bitrate setting exactly as it is.
+     */
+    function applySelection(playbackManager, storage, playback, limit, bitrate) {
+        const keepBitrate = bitrate === undefined;
+        const automatic = keepBitrate ? playback.isAutomatic : !bitrate;
+        const maxBitrate = keepBitrate ? playback.maxBitrate : bitrate;
+
+        const previous = snapshotLimit(storage);
+        try {
+            if (limit !== readLimit(storage)) {
+                writeLimit(storage, limit);
+            }
+            playbackManager.setMaxStreamingBitrate({
+                enableAutomaticBitrateDetection: automatic,
+                maxBitrate: automatic ? 0 : maxBitrate
+            }, playback.player);
+        } catch (err) {
+            restoreLimit(storage, previous);
+            throw err;
+        }
+    }
+
+    // ---------------------------------------------------------------- configuration
+
+    function getBasePath(scriptSrc) {
+        const match = /^(.*?)\/ResolutionSelector\/client\.js(?:[?#].*)?$/i.exec(scriptSrc || '');
+        return match ? match[1] : '..';
+    }
+
+    function normalizeConfig(config) {
+        const source = config || {};
+        return {
+            enabled: source.enabled !== false,
+            showOsdButton: source.showOsdButton !== false,
+            showInSettingsMenu: source.showInSettingsMenu !== false
+        };
+    }
+
+    function loadConfig(fetchFn, basePath) {
+        return Promise.resolve()
+            .then(() => fetchFn(basePath + '/ResolutionSelector/config', { cache: 'no-cache' }))
+            .then(response => {
+                if (!response.ok) {
+                    throw new Error('HTTP ' + response.status);
+                }
+                return response.json();
+            })
+            .then(normalizeConfig, err => {
+                console.warn(LOG_PREFIX, 'using default settings', err);
+                return normalizeConfig(null);
+            });
+    }
+
+    // ---------------------------------------------------------------- user interface
+
+    function el(doc, tag, className, text) {
+        const node = doc.createElement(tag);
+        if (className) {
+            node.className = className;
+        }
+        if (text) {
+            node.textContent = text;
+        }
+        return node;
+    }
+
+    function createUi(win, config) {
+        const doc = win.document;
+        const storage = win.localStorage;
+        let playbackManager = null;
+        let popover = null;
+        let transcodingAllowed = true;
+        let policyUserId = null;
+
+        function getPlayback() {
+            return transcodingAllowed ? readPlayback(playbackManager) : null;
+        }
+
+        /** jellyfin-web hides Quality from users who may not transcode; so do we. */
+        function checkPolicy() {
+            const api = win.ApiClient;
+            const userId = api && typeof api.getCurrentUserId === 'function' ? api.getCurrentUserId() : null;
+            if (!userId || userId === policyUserId) {
+                return;
+            }
+            policyUserId = userId;
+            transcodingAllowed = true;
+            Promise.resolve(api.getCurrentUser()).then(user => {
+                if (policyUserId === userId) {
+                    transcodingAllowed = !(user && user.Policy && user.Policy.EnableVideoPlaybackTranscoding === false);
+                    refreshButton();
+                }
+            }).catch(() => {
+                policyUserId = null;
+            });
+        }
+
+        // ---- player button
+
+        function refreshButton() {
+            const gears = doc.getElementsByClassName('btnVideoOsdSettings');
+            for (let i = 0; i < gears.length; i++) {
+                const gear = gears[i];
+                let button = gear.parentNode.querySelector('.btnResolutionSelector');
+                if (!button) {
+                    button = createButton();
+                    gear.parentNode.insertBefore(button, gear);
+                }
+                updateButton(button);
+            }
+        }
+
+        function createButton() {
+            const button = el(doc, 'button', 'paper-icon-button-light autoSize btnResolutionSelector hide');
+            button.type = 'button';
+            if (doc.documentElement.classList.contains('layout-tv')) {
+                button.classList.add('show-focus');
+            }
+            const icon = el(doc, 'span', 'xlargePaperIconButton material-icons high_quality rsButtonIcon');
+            icon.setAttribute('aria-hidden', 'true');
+            button.appendChild(icon);
+            button.appendChild(el(doc, 'span', 'rsBadge'));
+            button.addEventListener('click', () => openPopover(button));
+            return button;
+        }
+
+        function setClass(node, name, on) {
+            // Skipping no-op writes keeps our own MutationObserver quiet.
+            if (node.classList.contains(name) !== on) {
+                node.classList.toggle(name, on);
+            }
+        }
+
+        function updateButton(button) {
+            const limit = readLimit(storage);
+            const label = formatLimit(limit);
+            const title = 'Resolution: ' + label;
+
+            setClass(button, 'hide', !getPlayback());
+            setClass(button, 'rsActive', limit !== 0);
+            if (button.title !== title) {
+                button.title = title;
+                button.setAttribute('aria-label', title);
+                button.querySelector('.rsBadge').textContent = limit ? label : '';
+            }
+        }
+
+        // ---- settings menu entry
+
+        function extendSettingsMenu(sheet) {
+            const quality = sheet.querySelector('[data-id="quality"]');
+            if (!quality || sheet.querySelector('[data-id="resolution-selector"]') || !getPlayback()) {
+                return;
+            }
+
+            const entry = quality.cloneNode(true);
+            entry.setAttribute('data-id', 'resolution-selector');
+            entry.removeAttribute('autofocus');
+            entry.querySelector('.actionSheetItemText').textContent = 'Resolution';
+
+            let aside = entry.querySelector('.actionSheetItemAsideText');
+            if (!aside) {
+                aside = el(doc, 'div', 'listItemAside actionSheetItemAsideText');
+                entry.appendChild(aside);
+            }
+            aside.textContent = formatLimit(readLimit(storage));
+            quality.parentNode.insertBefore(entry, quality.nextSibling);
+
+            // The sheet was positioned before it grew by one row.
+            const top = parseFloat(sheet.style.top);
+            const overflow = top + sheet.offsetHeight + 20 - win.innerHeight;
+            if (overflow > 0) {
+                sheet.style.top = Math.max(10, top - overflow) + 'px';
+            }
+
+            // The sheet closes itself when any entry is clicked. Opening after that avoids two stacked dialogs.
+            entry.addEventListener('click', () => {
+                sheet.addEventListener('close', () => openPopover(findVisibleButton()), { once: true });
+            });
+        }
+
+        function findVisibleButton() {
+            return Array.from(doc.querySelectorAll('.btnResolutionSelector:not(.hide), .btnVideoOsdSettings'))
+                .find(b => b.offsetWidth > 0) || null;
+        }
+
+        // ---- popover
+
+        /** Makes the player re-evaluate its auto-hide timer, which it suspends while a dialog is open. */
+        function pokeIdleTimer() {
+            doc.dispatchEvent(new win.KeyboardEvent('keydown'));
+        }
+
+        function buildColumn(title, name, options, autoNote) {
+            const column = el(doc, 'div', 'rsColumn');
+            const heading = el(doc, 'h3', 'rsColumnTitle', title);
+            heading.id = 'rsTitle-' + name;
+            const list = el(doc, 'div', 'rsOptions');
+            list.setAttribute('role', 'radiogroup');
+            list.setAttribute('aria-labelledby', heading.id);
+
+            options.forEach(option => {
+                const button = el(doc, 'button', 'rsOption');
+                button.type = 'button';
+                button.setAttribute('role', 'radio');
+                button.dataset.group = name;
+                button.dataset.value = option.value;
+                setClass(button, 'rsNoEffect', !!option.noEffect);
+
+                const check = el(doc, 'span', 'material-icons check rsCheck');
+                check.setAttribute('aria-hidden', 'true');
+                button.appendChild(check);
+                button.appendChild(el(doc, 'span', 'rsOptionName', option.name));
+                const note = option.value === 0 && autoNote ? autoNote : option.note;
+                if (note) {
+                    button.appendChild(el(doc, 'span', 'rsOptionNote', note));
+                }
+                list.appendChild(button);
+            });
+
+            column.appendChild(heading);
+            column.appendChild(list);
+            return { column, list };
+        }
+
+        function openPopover(anchor) {
+            closePopover();
+            const playback = getPlayback();
+            if (!playback) {
+                return;
+            }
+
+            const limit = readLimit(storage);
+            const bitrateOptions = getBitrateOptions(playback.bitrate, playback.codec);
+            const initial = {
+                resolution: limit,
+                bitrate: findSelectedBitrate(bitrateOptions, playback.isAutomatic, playback.maxBitrate)
+            };
+            const pending = Object.assign({}, initial);
+
+            // These class names make jellyfin-web treat this as one of its dialogs: the controls stay
+            // visible, and Escape and the mouse wheel do not reach the player.
+            const container = el(doc, 'div', 'dialogContainer rsContainer');
+            const dialog = el(doc, 'div', 'dialog opened rsDialog');
+            dialog.setAttribute('role', 'dialog');
+            dialog.setAttribute('aria-modal', 'true');
+            dialog.setAttribute('aria-labelledby', 'rsDialogTitle');
+
+            const header = el(doc, 'div', 'rsHeader');
+            const title = el(doc, 'h2', 'rsTitle', 'Resolution & Bitrate');
+            title.id = 'rsDialogTitle';
+            header.appendChild(title);
+            header.appendChild(el(doc, 'div', 'rsSource', formatSource(playback)));
+
+            const columns = el(doc, 'div', 'rsColumns');
+            const groups = {
+                resolution: buildColumn('Resolution', 'resolution', getResolutionOptions(playback.width, limit)),
+                bitrate: buildColumn('Bitrate', 'bitrate', bitrateOptions,
+                    formatDetectedBitrate(playback))
+            };
+            columns.appendChild(groups.resolution.column);
+            columns.appendChild(groups.bitrate.column);
+
+            const footer = el(doc, 'div', 'rsFooter');
+            const reset = el(doc, 'button', 'rsAction rsReset', 'Reset to Auto');
+            const cancel = el(doc, 'button', 'rsAction rsCancel', 'Cancel');
+            const apply = el(doc, 'button', 'rsAction rsApply', 'Apply');
+            [reset, cancel, apply].forEach(b => {
+                b.type = 'button';
+                footer.appendChild(b);
+            });
+            setClass(reset, 'hide', !initial.resolution && !initial.bitrate);
+
+            dialog.appendChild(header);
+            dialog.appendChild(columns);
+            dialog.appendChild(footer);
+            container.appendChild(dialog);
+
+            function update() {
+                Object.keys(groups).forEach(name => {
+                    Array.from(groups[name].list.children).forEach(button => {
+                        const selected = Number(button.dataset.value) === pending[name];
+                        button.setAttribute('aria-checked', String(selected));
+                        button.tabIndex = selected ? 0 : -1;
+                    });
+                });
+                apply.disabled = pending.resolution === initial.resolution && pending.bitrate === initial.bitrate;
+            }
+
+            function commit() {
+                closePopover();
+                if (pending.resolution === initial.resolution && pending.bitrate === initial.bitrate) {
+                    return;
+                }
+                // Playback may have moved on to another item while the dialog was open.
+                const current = getPlayback();
+                if (!current) {
+                    return;
+                }
+                try {
+                    applySelection(
+                        playbackManager,
+                        storage,
+                        current,
+                        pending.resolution,
+                        pending.bitrate === initial.bitrate ? undefined : pending.bitrate
+                    );
+                } catch (err) {
+                    console.error(LOG_PREFIX, 'could not change the stream', err);
+                }
+                refreshButton();
+            }
+
+            function activate(button) {
+                if (!button || button.disabled) {
+                    return;
+                }
+                if (button.dataset.group) {
+                    pending[button.dataset.group] = Number(button.dataset.value);
+                    update();
+                } else if (button === reset) {
+                    pending.resolution = 0;
+                    pending.bitrate = 0;
+                    commit();
+                } else if (button === apply) {
+                    commit();
+                } else {
+                    closePopover();
+                }
+            }
+
+            dialog.addEventListener('click', e => activate(e.target.closest('button')));
+            dialog.addEventListener('dblclick', e => {
+                if (e.target.closest('.rsOption')) {
+                    commit();
+                }
+            });
+
+            // Only close if the press also started outside, so dragging out of the dialog is harmless.
+            let pressedOutside = false;
+            container.addEventListener('mousedown', e => {
+                pressedOutside = e.target === container;
+            });
+            container.addEventListener('click', e => {
+                if (e.target === container && pressedOutside) {
+                    closePopover();
+                }
+            });
+
+            function focusables() {
+                return Array.from(dialog.querySelectorAll('button')).filter(b => !b.disabled && b.offsetWidth > 0);
+            }
+
+            function moveFocus(key) {
+                const current = doc.activeElement;
+                const group = current && current.dataset.group;
+                const vertical = key === 'ArrowUp' ? -1 : key === 'ArrowDown' ? 1 : 0;
+                const horizontal = key === 'ArrowLeft' ? -1 : key === 'ArrowRight' ? 1 : 0;
+                const actions = [reset, cancel, apply].filter(b => !b.disabled && b.offsetWidth > 0);
+                let target = null;
+
+                if (group) {
+                    if (vertical) {
+                        target = vertical < 0 ? current.previousElementSibling : current.nextElementSibling;
+                        if (!target && vertical > 0) {
+                            target = actions[actions.length - 1];
+                        }
+                    } else {
+                        const other = horizontal < 0 ? 'resolution' : 'bitrate';
+                        if (other !== group) {
+                            target = groups[other].list.querySelector('[aria-checked="true"]');
+                        }
+                    }
+                } else if (vertical < 0) {
+                    target = groups.resolution.list.lastElementChild;
+                } else if (horizontal) {
+                    target = actions[actions.indexOf(current) + horizontal];
+                }
+
+                if (target) {
+                    target.focus();
+                }
+            }
+
+            /**
+             * Runs before every other key handler, so player shortcuts cannot fire while the dialog is open.
+             * Buttons are activated here rather than by the browser's click, which jellyfin-web discards in
+             * Firefox when it has not seen the matching key press.
+             */
+            function onKey(e) {
+                if (!e.key || e.ctrlKey || e.altKey || e.metaKey) {
+                    return;
+                }
+                // Let media and volume keys through.
+                if (/^(Media|Audio|F\d)/.test(e.key)) {
+                    return;
+                }
+                e.stopImmediatePropagation();
+
+                if (e.key !== 'Shift') {
+                    e.preventDefault();
+                }
+                if (e.type !== 'keydown') {
+                    return;
+                }
+
+                const inside = dialog.contains(doc.activeElement);
+                const list = focusables();
+
+                // 461 and 10009 are the Back keys of webOS and Tizen remotes.
+                if (['Escape', 'Esc', 'GoBack', 'BrowserBack', 'Backspace'].indexOf(e.key) !== -1
+                    || e.keyCode === 461 || e.keyCode === 10009) {
+                    closePopover();
+                } else if (!inside) {
+                    focusSelected();
+                } else if (e.key === 'Tab') {
+                    const stops = list.filter(b => b.tabIndex === 0);
+                    const index = stops.indexOf(doc.activeElement);
+                    stops[(index + (e.shiftKey ? -1 : 1) + stops.length) % stops.length].focus();
+                } else if (e.key === 'Enter' || e.key === ' ') {
+                    if (!e.repeat) {
+                        activate(doc.activeElement);
+                    }
+                } else if (e.key.indexOf('Arrow') === 0) {
+                    moveFocus(e.key);
+                }
+            }
+
+            function focusSelected() {
+                const selected = groups.resolution.list.querySelector('[aria-checked="true"]');
+                if (selected) {
+                    selected.focus({ preventScroll: true });
+                }
+            }
+
+            const closeEvents = ['popstate', 'hashchange'];
+            win.addEventListener('keydown', onKey, true);
+            win.addEventListener('keyup', onKey, true);
+            closeEvents.forEach(name => win.addEventListener(name, closePopover));
+            doc.addEventListener('viewbeforehide', closePopover);
+
+            popover = {
+                close() {
+                    win.removeEventListener('keydown', onKey, true);
+                    win.removeEventListener('keyup', onKey, true);
+                    closeEvents.forEach(name => win.removeEventListener(name, closePopover));
+                    doc.removeEventListener('viewbeforehide', closePopover);
+                    container.remove();
+                    if (anchor && anchor.isConnected && !anchor.classList.contains('hide')) {
+                        anchor.focus({ preventScroll: true });
+                    }
+                    pokeIdleTimer();
+                }
+            };
+
+            update();
+            doc.body.appendChild(container);
+            positionPopover(dialog, anchor);
+            Object.keys(groups).forEach(name => {
+                const selected = groups[name].list.querySelector('[aria-checked="true"]');
+                if (selected) {
+                    groups[name].list.scrollTop = selected.offsetTop - groups[name].list.clientHeight / 2;
+                }
+            });
+            focusSelected();
+            pokeIdleTimer();
+        }
+
+        /** Places the dialog above its button. Narrow screens use a bottom sheet from the stylesheet instead. */
+        function positionPopover(dialog, anchor) {
+            if (!anchor || win.matchMedia('(max-width: 40em), (max-height: 30em)').matches) {
+                return;
+            }
+            const rect = anchor.getBoundingClientRect();
+            const margin = 12;
+            const left = rect.left + rect.width / 2 - dialog.offsetWidth / 2;
+            dialog.classList.add('rsAnchored');
+            dialog.style.left = Math.max(margin, Math.min(left, win.innerWidth - dialog.offsetWidth - margin)) + 'px';
+            dialog.style.bottom = Math.max(margin, Math.min(
+                win.innerHeight - rect.top + margin,
+                win.innerHeight - dialog.offsetHeight - margin
+            )) + 'px';
+        }
+
+        function closePopover() {
+            if (popover) {
+                const current = popover;
+                popover = null;
+                current.close();
+            }
+        }
+
+        // ---- wiring
+
+        function onMutations(mutations) {
+            let elementsAdded = false;
+            mutations.forEach(mutation => {
+                mutation.addedNodes.forEach(node => {
+                    if (node.nodeType !== 1) {
+                        return;
+                    }
+                    elementsAdded = true;
+                    if (config.showInSettingsMenu && node.classList.contains('dialogContainer')) {
+                        const sheet = node.querySelector('.actionSheet');
+                        if (sheet) {
+                            extendSettingsMenu(sheet);
+                        }
+                    }
+                });
+            });
+            if (elementsAdded && config.showOsdButton) {
+                refreshButton();
+            }
+        }
+
+        return {
+            attach(manager) {
+                playbackManager = manager;
+                const refresh = () => {
+                    checkPolicy();
+                    if (config.showOsdButton) {
+                        refreshButton();
+                    }
+                };
+
+                new win.MutationObserver(onMutations).observe(doc.documentElement, { childList: true, subtree: true });
+                win.addEventListener('storage', refresh);
+                if (win.Events && typeof win.Events.on === 'function') {
+                    ['playbackstart', 'playerchange'].forEach(name => win.Events.on(manager, name, refresh));
+                    win.Events.on(manager, 'playbackstop', () => {
+                        closePopover();
+                        refresh();
+                    });
+                }
+                refresh();
+            }
+        };
+    }
+
+    // ---------------------------------------------------------------- startup
+
+    function start(win) {
+        if (win.__resolutionSelectorStarted) {
+            return;
+        }
+        win.__resolutionSelectorStarted = true;
+
+        // currentScript is only available now, and the hook has to be in place before Jellyfin starts.
+        const script = win.document.currentScript;
+        const captured = new Promise(resolve => captureFromEvents(win, resolve));
+        const configured = loadConfig(win.fetch.bind(win), getBasePath(script && script.src));
+
+        Promise.all([captured, configured]).then(([playbackManager, config]) => {
+            if (config.enabled && (config.showOsdButton || config.showInSettingsMenu)) {
+                createUi(win, config).attach(playbackManager);
+            }
+        }).catch(err => console.error(LOG_PREFIX, err));
+    }
+
+    return {
+        start,
+        createUi,
+        captureFromEvents,
+        isPlaybackManager,
+        readPlayback,
+        applySelection,
+        readLimit,
+        writeLimit,
+        getResolutionOptions,
+        getBitrateOptions,
+        findSelectedBitrate,
+        formatBitrate,
+        formatDetectedBitrate,
+        formatLimit,
+        formatSource,
+        getBasePath,
+        normalizeConfig,
+        loadConfig
+    };
+}));
