@@ -8,7 +8,7 @@ Jellyfin's built-in Quality menu only caps **bitrate**, so low-bitrate 4K AV1/HE
 
 ## Highlights
 
-- **Real resolution cap per browser** — Forces Jellyfin to transcode above the selected width (`360p`, `480p`, `720p`, `1080p`, `1440p`, `4K`, or `Auto`) without affecting other devices or native apps.
+- **Real resolution cap + forced re-encode per browser** — Choose **Source** for untouched direct play, or pick any explicit resolution (`360p` to `4K`) to force a server-side video transcode at that resolution (even 1:1 with the source to work around problematic AV1/10-bit streams in browsers) without affecting other devices or native apps.
 - **Resolution + bitrate in one switch** — Adjust resolution, bitrate, or both together and apply in a single stream restart from the exact timestamp.
 - **Native player integration** — Adds an **HQ / active-cap** button (showing e.g. `1080p` when capped) right next to the settings gear, plus a **Resolution** entry inside the settings menu.
 - **Works everywhere in the web client** — Mouse, touch, keyboard navigation, and TV remote support; automatically hidden for users without transcoding permission or when casting to remote players.
@@ -35,9 +35,9 @@ To verify the hook is active, open **Dashboard → Plugins → Resolution Select
 
 Start any video and click the **HQ** button next to the settings gear (or open the gear menu and select **Resolution**):
 
-- Pick a **Resolution**, a **Bitrate**, or both, then click **Apply** (double-clicking any option applies immediately).
-- When a cap is active, the player button displays the active resolution (for example **1080p**).
-- Click **Reset to Auto** to return to unrestricted direct play.
+- Pick **Source** for original playback, or pick any explicit **Resolution** (including 1:1 **Re-encode**), **Bitrate**, or both, then click **Apply** (double-clicking any option applies immediately).
+- When a resolution is active, the player button displays it (for example **1080p**).
+- Click **Reset** to return to **Source** resolution and **Auto** bitrate.
 - The choice is stored per browser in `localStorage` and carries over to subsequent videos on that device.
 
 ## Documentation

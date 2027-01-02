@@ -63,10 +63,10 @@
         return playback.isAutomatic && playback.maxBitrate <= BITRATES[0] ? formatBitrate(playback.maxBitrate) : '';
     }
 
-    /** Label for a limit width. 0 is no limit; jellyfin-web uses -1 for "screen resolution". */
+    /** Label for a limit width. 0 is untouched source playback; jellyfin-web uses -1 for "screen resolution". */
     function formatLimit(width) {
         if (!width) {
-            return 'Auto';
+            return 'Source';
         }
         if (width < 0) {
             return 'Screen';
@@ -132,7 +132,8 @@
     // ---------------------------------------------------------------- options
 
     /**
-     * Resolution choices. `note` tells which one matches the source and which ones are larger than it.
+     * Resolution choices. Source plays the original stream without forcing transcoding.
+     * Selecting an explicit resolution caps width and forces a server re-encode, even at 1:1 source resolution.
      * A limit set elsewhere that is not one of our presets gets its own entry.
      */
     function getResolutionOptions(sourceWidth, currentLimit) {
@@ -146,12 +147,16 @@
             const fitting = options.filter(o => o.value >= sourceWidth);
             const sourceOption = fitting[fitting.length - 1];
             fitting.forEach(o => {
-                o.noEffect = true;
-                o.note = o === sourceOption ? 'Source' : 'Above source';
+                if (o === sourceOption) {
+                    o.note = 'Re-encode';
+                } else {
+                    o.noEffect = true;
+                    o.note = 'Above source';
+                }
             });
         }
 
-        options.unshift({ value: 0, name: 'Auto', note: 'No limit' });
+        options.unshift({ value: 0, name: 'Source', note: 'Direct / Auto' });
         return options;
     }
 
@@ -344,6 +349,73 @@
         } catch (err) {
             restoreLimit(storage, previous);
             throw err;
+        }
+    }
+
+    // ---------------------------------------------------------------- forced re-encode
+
+    function isPlaybackInfoUrl(url) {
+        return /\/Items\/[^/]+\/PlaybackInfo(?:[?#]|$)/i.test(String(url || ''));
+    }
+
+    /**
+     * Disables direct play and video stream copy on PlaybackInfo playback requests so selecting an explicit
+     * resolution (even 1:1 with the source) forces a clean server-side video re-encode while keeping audio copy.
+     */
+    function patchPlaybackInfoBody(body) {
+        if (typeof body !== 'string') {
+            return body;
+        }
+        try {
+            const parsed = JSON.parse(body);
+            if (!parsed || typeof parsed !== 'object' || parsed.IsPlayback !== true) {
+                return body;
+            }
+            parsed.EnableDirectPlay = false;
+            parsed.EnableDirectStream = false;
+            parsed.AllowVideoStreamCopy = false;
+            return JSON.stringify(parsed);
+        } catch (err) {
+            return body;
+        }
+    }
+
+    function hookPlaybackInfo(win, shouldForce) {
+        if (win.__resolutionSelectorPlaybackHooked) {
+            return;
+        }
+        win.__resolutionSelectorPlaybackHooked = true;
+
+        if (win.XMLHttpRequest && win.XMLHttpRequest.prototype) {
+            const proto = win.XMLHttpRequest.prototype;
+            const origOpen = proto.open;
+            const origSend = proto.send;
+            if (typeof origOpen === 'function' && typeof origSend === 'function') {
+                proto.open = function (method, url) {
+                    this.__rsMethod = typeof method === 'string' ? method.toUpperCase() : '';
+                    this.__rsUrl = url != null ? String(url) : '';
+                    return origOpen.apply(this, arguments);
+                };
+                proto.send = function (body) {
+                    if (this.__rsMethod === 'POST' && isPlaybackInfoUrl(this.__rsUrl) && shouldForce()) {
+                        return origSend.call(this, patchPlaybackInfoBody(body));
+                    }
+                    return origSend.apply(this, arguments);
+                };
+            }
+        }
+
+        if (typeof win.fetch === 'function') {
+            const origFetch = win.fetch;
+            win.fetch = function (input, init) {
+                const url = typeof input === 'string' ? input : (input && input.url ? input.url : String(input || ''));
+                const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+                if (method === 'POST' && isPlaybackInfoUrl(url) && init && typeof init.body === 'string' && shouldForce()) {
+                    const nextInit = Object.assign({}, init, { body: patchPlaybackInfoBody(init.body) });
+                    return origFetch.call(this, input, nextInit);
+                }
+                return origFetch.apply(this, arguments);
+            };
         }
     }
 
@@ -589,7 +661,7 @@
             columns.appendChild(groups.bitrate.column);
 
             const footer = el(doc, 'div', 'rsFooter');
-            const reset = el(doc, 'button', 'rsAction rsReset', 'Reset to Auto');
+            const reset = el(doc, 'button', 'rsAction rsReset', 'Reset');
             const cancel = el(doc, 'button', 'rsAction rsCancel', 'Cancel');
             const apply = el(doc, 'button', 'rsAction rsApply', 'Apply');
             [reset, cancel, apply].forEach(b => {
@@ -843,6 +915,7 @@
         return {
             attach(manager) {
                 playbackManager = manager;
+                hookPlaybackInfo(win, () => transcodingAllowed && readLimit(storage) > 0);
                 const refresh = () => {
                     checkPolicy();
                     if (config.showOsdButton) {
@@ -891,6 +964,9 @@
         isPlaybackManager,
         readPlayback,
         applySelection,
+        isPlaybackInfoUrl,
+        patchPlaybackInfoBody,
+        hookPlaybackInfo,
         readLimit,
         writeLimit,
         getResolutionOptions,

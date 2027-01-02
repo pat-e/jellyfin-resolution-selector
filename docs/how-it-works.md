@@ -8,6 +8,7 @@ Two details matter:
 
 - **The file name pattern is the literal `index.html`.** File Transformation runs only the first matching pattern and prefers an exact file name. Other plugins register `index.html`, so a regular expression such as `index\.html$` would silently never run next to them.
 - **The script is not deferred.** It has to run before Jellyfin's bundles to observe `window.Events`. The first event call that involves `playbackManager` reveals that object, which Jellyfin does not expose otherwise. After that the original functions are restored.
+- **Stale `304 Not Modified` responses are prevented.** `IndexHtmlCacheMiddleware` (registered via `IPluginServiceRegistrator`) strips `If-None-Match` and `If-Modified-Since` before Jellyfin's static file middleware serves `/web/index.html` (and restores `If-None-Match` afterward for File Transformation's transformed-ETag check). That ensures browsers that cached the untransformed `index.html` pick up the plugin on their next normal visit or `F5` without needing a hard refresh (`Ctrl+Shift+R`).
 
 The plugin does not ship Newtonsoft.Json. Plugins are loaded in separate contexts, so the payload is parsed with the `JObject` type that File Transformation itself uses.
 
@@ -15,14 +16,16 @@ The plugin does not ship Newtonsoft.Json. Plugins are loaded in separate context
 
 The limit uses two existing `localStorage` settings of the web client:
 
-| Key | With a limit | Auto |
+| Key | Explicit resolution | Source |
 | --- | --- | --- |
 | `maxVideoWidth` | Width in pixels | `0` |
 | `limitSupportedVideoResolution` | `true` | `false` |
 
 They are the same settings as the maximum video resolution in Jellyfin's playback settings, so changes there show up in the selector and the other way round.
 
-The client then calls `playbackManager.setMaxStreamingBitrate`. It rebuilds the device profile, now with a width condition, and restarts the stream at the current position. If the source is wider than the limit, the server refuses direct play with the reason `VideoResolutionNotSupported` and scales the video down.
+When **Source** (`Direct / Auto`) is selected, playback uses the original stream (direct play or remux) without forcing a re-encode.
+
+When any explicit resolution is selected (including 1:1 with the source, marked **Re-encode**), the client writes the width cap, forces `EnableDirectPlay: false`, `EnableDirectStream: false`, and `AllowVideoStreamCopy: false` on `POST /Items/{id}/PlaybackInfo` playback requests, and calls `playbackManager.setMaxStreamingBitrate` to restart the stream at the current position. That scales larger sources down to the chosen width and forces a clean server-side video re-encode (while preserving audio stream copy) even when the source is already at that resolution — useful for problematic AV1/10-bit files in browsers.
 
 | Resolution | Maximum width |
 | --- | --- |
@@ -33,7 +36,7 @@ The client then calls `playbackManager.setMaxStreamingBitrate`. It rebuilds the 
 | 480p | 852 |
 | 360p | 640 |
 
-Entries that are at or above the source resolution are dimmed because they do not change the current video.
+Entries strictly above the source resolution are marked **Above source** (the server will not upscale beyond the original dimensions); the entry matching the source is marked **Re-encode**.
 
 Bitrates follow Jellyfin's Quality menu (one step above the source and everything below it, with 50% headroom for HEVC, AV1, and VP9 sources), and always keep options up to **20 Mbps** available for home/LAN playback so low-bitrate 4K AV1 files can still transcode with plenty of headroom. Bitrates above the source's normal step are marked **Home**.
 

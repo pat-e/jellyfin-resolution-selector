@@ -144,11 +144,16 @@ describe('stored limit', () => {
 });
 
 describe('resolution options', () => {
-    it('marks the source and everything above it', () => {
+    it('marks the source preset as Re-encode and presets strictly above it as Above source', () => {
         const options = client.getResolutionOptions(1920, 0);
-        assert.deepEqual(options.map(o => [o.value, o.note]), [
-            [0, 'No limit'], [3840, 'Above source'], [2560, 'Above source'], [1920, 'Source'],
-            [1280, undefined], [852, undefined], [640, undefined]
+        assert.deepEqual(options.map(o => [o.value, o.name, o.note, !!o.noEffect]), [
+            [0, 'Source', 'Direct / Auto', false],
+            [3840, '4K', 'Above source', true],
+            [2560, '1440p', 'Above source', true],
+            [1920, '1080p', 'Re-encode', false],
+            [1280, '720p', undefined, false],
+            [852, '480p', undefined, false],
+            [640, '360p', undefined, false]
         ]);
     });
 
@@ -158,20 +163,21 @@ describe('resolution options', () => {
         }
     });
 
-    it('matches a source between two presets to the next larger one', () => {
-        const source = client.getResolutionOptions(1916, 0).find(o => o.note === 'Source');
-        assert.equal(source.value, 1920);
+    it('matches a source between two presets to the next larger one as Re-encode', () => {
+        const match = client.getResolutionOptions(1916, 0).find(o => o.note === 'Re-encode');
+        assert.equal(match.value, 1920);
+        assert.ok(!match.noEffect);
     });
 
     it('lists limits that were set in the Jellyfin settings', () => {
-        assert.deepEqual(client.getResolutionOptions(3840, 7680).slice(0, 2).map(o => o.name), ['Auto', '8K']);
+        assert.deepEqual(client.getResolutionOptions(3840, 7680).slice(0, 2).map(o => o.name), ['Source', '8K']);
         assert.ok(client.getResolutionOptions(3840, -1).some(o => o.value === -1 && o.name === 'Screen'));
     });
 
     it('formats the badge', () => {
         assert.deepEqual(
             [0, 3840, 2560, 1920, 1280, 852, 640, 7680, -1, 1000].map(client.formatLimit),
-            ['Auto', '4K', '1440p', '1080p', '720p', '480p', '360p', '8K', 'Screen', '1000px']
+            ['Source', '4K', '1440p', '1080p', '720p', '480p', '360p', '8K', 'Screen', '1000px']
         );
     });
 });
@@ -310,6 +316,61 @@ describe('applySelection', () => {
         const manager = createManager({ setMaxStreamingBitrate() { throw new Error('no item'); } });
         assert.throws(() => client.applySelection(manager, storage, client.readPlayback(manager), 1920, 0), /no item/);
         assert.deepEqual(storage.dump(), { maxVideoWidth: '1280' });
+    });
+});
+
+describe('forced re-encode hook', () => {
+    it('matches PlaybackInfo URLs only', () => {
+        assert.equal(client.isPlaybackInfoUrl('http://jellyfin.home.lan:8096/Items/abc123/PlaybackInfo?UserId=1'), true);
+        assert.equal(client.isPlaybackInfoUrl('/jellyfin/Items/abc-123/PlaybackInfo'), true);
+        assert.equal(client.isPlaybackInfoUrl('/Items/abc123/Images/Primary'), false);
+        assert.equal(client.isPlaybackInfoUrl('/ResolutionSelector/config'), false);
+    });
+
+    it('disables direct play and video stream copy only for IsPlayback requests', () => {
+        const playbackBody = JSON.stringify({ IsPlayback: true, MaxStreamingBitrate: 20000000 });
+        const patched = JSON.parse(client.patchPlaybackInfoBody(playbackBody));
+        assert.equal(patched.EnableDirectPlay, false);
+        assert.equal(patched.EnableDirectStream, false);
+        assert.equal(patched.AllowVideoStreamCopy, false);
+        assert.equal(patched.MaxStreamingBitrate, 20000000);
+
+        const detailProbe = JSON.stringify({ IsPlayback: false });
+        assert.equal(client.patchPlaybackInfoBody(detailProbe), detailProbe);
+        assert.equal(client.patchPlaybackInfoBody('not-json'), 'not-json');
+    });
+
+    it('patches XHR and fetch PlaybackInfo POSTs only when forcing is active', () => {
+        const sent = [];
+        class FakeXHR {
+            open(method, url) { this._open = [method, url]; }
+            send(body) { sent.push({ via: 'xhr', open: this._open, body }); }
+        }
+        const win = {
+            XMLHttpRequest: FakeXHR,
+            fetch(url, init) { sent.push({ via: 'fetch', url, init }); return Promise.resolve(); }
+        };
+
+        let force = true;
+        client.hookPlaybackInfo(win, () => force);
+
+        const body = JSON.stringify({ IsPlayback: true, EnableDirectPlay: true });
+        const xhr = new win.XMLHttpRequest();
+        xhr.open('POST', 'http://host/Items/item1/PlaybackInfo');
+        xhr.send(body);
+        assert.equal(JSON.parse(sent[0].body).AllowVideoStreamCopy, false);
+
+        win.fetch('http://host/Items/item1/PlaybackInfo', { method: 'POST', body });
+        assert.equal(JSON.parse(sent[1].init.body).EnableDirectPlay, false);
+
+        force = false;
+        const xhr2 = new win.XMLHttpRequest();
+        xhr2.open('POST', 'http://host/Items/item1/PlaybackInfo');
+        xhr2.send(body);
+        assert.equal(sent[2].body, body);
+
+        win.fetch('http://host/Items/item1/PlaybackInfo', { method: 'POST', body });
+        assert.equal(sent[3].init.body, body);
     });
 });
 
