@@ -15,12 +15,24 @@ The top of the page also shows live server status from `GET /ResolutionSelector/
 - **File Transformation plugin** — Confirms that the File Transformation assembly is loaded.
 - **index.html registration** — Confirms that the startup task registered the `index.html` callback without errors.
 
-## Per-browser behavior
+## Per-browser user preferences
 
-Resolution and bitrate caps are stored locally in each browser's `localStorage` for that Jellyfin origin (note that `http://<lan-ip>:8096` and `https://jellyfin.example.com` are separate browser origins):
+Open **User icon → Settings → Resolution Selector** to configure how the selector behaves on that specific browser/device (stored in `localStorage`, so e.g. a mini-PC and your main desktop stay completely independent even under the same Jellyfin account):
 
-- `maxVideoWidth` — Maximum width in pixels (`0` for Auto).
-- `limitSupportedVideoResolution` — `true` when capped, `false` for Auto.
+| Setting | Default | Options |
+| --- | --- | --- |
+| **Default resolution** | `Source` | `Source`, `4K`, `1440p`, `1080p`, `720p`, `480p`, `360p` |
+| **Default resolution behavior** | `Cap only` | **Cap only** (direct play videos at or below the default resolution; transcode larger ones down) or **Force re-encode** (always transcode video on the server) |
+| **After changing resolution in the player** | `Keep selected` | **Keep selected**, **Reset to default when leaving player** (keeps your choice while auto-playing TV episodes, resets when exiting playback), or **Reset to default on every video** |
+
+## Per-browser storage
+
+Resolution caps and preferences are stored locally in each browser's `localStorage` for that Jellyfin origin (note that `http://<lan-ip>:8096` and `https://jellyfin.example.com` are separate browser origins):
+
+- `maxVideoWidth` — Maximum width in pixels (`0` for Source).
+- `limitSupportedVideoResolution` — `true` when capped, `false` for Source.
+- `rsForceReencode` — `true` when the active resolution should force server-side video re-encoding (manual player selections or `Force re-encode` default mode).
+- `rsDefaultResolution`, `rsDefaultMode`, `rsResetBehavior` — Your per-browser preferences from **Settings → Resolution Selector**.
 
 Because these are Jellyfin's own native web-client keys:
 

@@ -20,6 +20,15 @@
     const KEY_WIDTH = 'maxVideoWidth';
     const KEY_LIMIT = 'limitSupportedVideoResolution';
 
+    // Keys owned by Resolution Selector (per-browser user preferences & active re-encode flag).
+    const KEY_FORCE = 'rsForceReencode';
+    const KEY_PREF_DEFAULT = 'rsDefaultResolution';
+    const KEY_PREF_MODE = 'rsDefaultMode';
+    const KEY_PREF_RESET = 'rsResetBehavior';
+
+    const DEFAULT_MODES = ['cap', 'reencode'];
+    const RESET_BEHAVIORS = ['keep', 'stop', 'video'];
+
     const RESOLUTIONS = [
         { width: 3840, name: '4K' },
         { width: 2560, name: '1440p' },
@@ -96,7 +105,7 @@
         return parts.join(' · ');
     }
 
-    // ---------------------------------------------------------------- stored limit
+    // ---------------------------------------------------------------- stored limit & user preferences
 
     /** Returns the enforced width limit, or 0 when direct play is unrestricted. */
     function readLimit(storage) {
@@ -110,13 +119,24 @@
         }
     }
 
-    function writeLimit(storage, width) {
-        storage.setItem(KEY_WIDTH, String(width || 0));
-        storage.setItem(KEY_LIMIT, width ? 'true' : 'false');
+    /** Returns true when an active explicit resolution should force server-side video re-encoding. */
+    function readForceReencode(storage) {
+        try {
+            return readLimit(storage) > 0 && storage.getItem(KEY_FORCE) === 'true';
+        } catch (err) {
+            return false;
+        }
+    }
+
+    function writeLimit(storage, width, forceReencode) {
+        const w = width || 0;
+        storage.setItem(KEY_WIDTH, String(w));
+        storage.setItem(KEY_LIMIT, w ? 'true' : 'false');
+        storage.setItem(KEY_FORCE, w > 0 && forceReencode ? 'true' : 'false');
     }
 
     function snapshotLimit(storage) {
-        return [KEY_WIDTH, KEY_LIMIT].map(key => [key, storage.getItem(key)]);
+        return [KEY_WIDTH, KEY_LIMIT, KEY_FORCE].map(key => [key, storage.getItem(key)]);
     }
 
     function restoreLimit(storage, snapshot) {
@@ -127,6 +147,64 @@
                 storage.setItem(key, value);
             }
         });
+    }
+
+    function readPreferences(storage) {
+        try {
+            const rawRes = parseInt(storage.getItem(KEY_PREF_DEFAULT) || '0', 10) || 0;
+            const defaultResolution = RESOLUTIONS.some(r => r.width === rawRes) ? rawRes : 0;
+            const rawMode = storage.getItem(KEY_PREF_MODE);
+            const defaultMode = DEFAULT_MODES.indexOf(rawMode) !== -1 ? rawMode : 'cap';
+            const rawReset = storage.getItem(KEY_PREF_RESET);
+            const resetBehavior = RESET_BEHAVIORS.indexOf(rawReset) !== -1 ? rawReset : 'keep';
+            return { defaultResolution, defaultMode, resetBehavior };
+        } catch (err) {
+            return { defaultResolution: 0, defaultMode: 'cap', resetBehavior: 'keep' };
+        }
+    }
+
+    function writePreferences(storage, prefs) {
+        const next = prefs || {};
+        const defaultResolution = RESOLUTIONS.some(r => r.width === next.defaultResolution) ? next.defaultResolution : 0;
+        const defaultMode = DEFAULT_MODES.indexOf(next.defaultMode) !== -1 ? next.defaultMode : 'cap';
+        const resetBehavior = RESET_BEHAVIORS.indexOf(next.resetBehavior) !== -1 ? next.resetBehavior : 'keep';
+        storage.setItem(KEY_PREF_DEFAULT, String(defaultResolution));
+        storage.setItem(KEY_PREF_MODE, defaultMode);
+        storage.setItem(KEY_PREF_RESET, resetBehavior);
+        return { defaultResolution, defaultMode, resetBehavior };
+    }
+
+    function applyDefaultPreference(storage, prefs) {
+        const current = prefs || readPreferences(storage);
+        const width = current.defaultResolution || 0;
+        writeLimit(storage, width, width > 0 && current.defaultMode === 'reencode');
+    }
+
+    function shouldResetOnStop(prefs, stopInfo) {
+        if (stopInfo && stopInfo.player && stopInfo.player.isLocalPlayer === false) {
+            return false;
+        }
+        const behavior = prefs && prefs.resetBehavior;
+        if (behavior === 'video') {
+            return true;
+        }
+        if (behavior === 'stop') {
+            return !(stopInfo && (stopInfo.nextItem || stopInfo.nextMediaType));
+        }
+        return false;
+    }
+
+    function formatPreferencesSummary(prefs) {
+        const current = prefs || { defaultResolution: 0, defaultMode: 'cap', resetBehavior: 'keep' };
+        const resPart = current.defaultResolution
+            ? formatLimit(current.defaultResolution) + (current.defaultMode === 'reencode' ? ' (Force re-encode)' : ' (Cap only)')
+            : 'Source';
+        const resetLabels = {
+            keep: 'Keep selected',
+            stop: 'Reset when leaving player',
+            video: 'Reset on every video'
+        };
+        return resPart + ' · ' + (resetLabels[current.resetBehavior] || resetLabels.keep);
     }
 
     // ---------------------------------------------------------------- options
@@ -345,16 +423,18 @@
      * Stores the limit and restarts the stream once at the current position. setMaxStreamingBitrate always
      * rebuilds the device profile, which is what makes the new limit take effect.
      * `bitrate` is 0 for Auto, or undefined to keep the current bitrate setting exactly as it is.
+     * `forceReencode` defaults to true for explicit resolutions and false for Source (0).
      */
-    function applySelection(playbackManager, storage, playback, limit, bitrate) {
+    function applySelection(playbackManager, storage, playback, limit, bitrate, forceReencode) {
         const keepBitrate = bitrate === undefined;
         const automatic = keepBitrate ? playback.isAutomatic : !bitrate;
         const maxBitrate = keepBitrate ? playback.maxBitrate : bitrate;
+        const desiredForce = limit > 0 && (forceReencode === undefined ? true : !!forceReencode);
 
         const previous = snapshotLimit(storage);
         try {
-            if (limit !== readLimit(storage)) {
-                writeLimit(storage, limit);
+            if (limit !== readLimit(storage) || desiredForce !== readForceReencode(storage)) {
+                writeLimit(storage, limit, desiredForce);
             }
             playbackManager.setMaxStreamingBitrate({
                 enableAutomaticBitrateDetection: automatic,
@@ -482,6 +562,7 @@
         const storage = win.localStorage;
         let playbackManager = null;
         let popover = null;
+        let prefsModal = null;
         let transcodingAllowed = true;
         let policyUserId = null;
 
@@ -644,10 +725,12 @@
             }
 
             const limit = readLimit(storage);
+            const initialForce = readForceReencode(storage);
             const bitrateOptions = getBitrateOptions(playback.bitrate, playback.codec);
             const initial = {
                 resolution: limit,
-                bitrate: findSelectedBitrate(bitrateOptions, playback.isAutomatic, playback.maxBitrate)
+                bitrate: findSelectedBitrate(bitrateOptions, playback.isAutomatic, playback.maxBitrate),
+                force: initialForce
             };
             const pending = Object.assign({}, initial);
 
@@ -697,12 +780,16 @@
                         button.tabIndex = selected ? 0 : -1;
                     });
                 });
-                apply.disabled = pending.resolution === initial.resolution && pending.bitrate === initial.bitrate;
+                apply.disabled = pending.resolution === initial.resolution
+                    && pending.bitrate === initial.bitrate
+                    && pending.force === initial.force;
             }
 
             function commit() {
                 closePopover();
-                if (pending.resolution === initial.resolution && pending.bitrate === initial.bitrate) {
+                if (pending.resolution === initial.resolution
+                    && pending.bitrate === initial.bitrate
+                    && pending.force === initial.force) {
                     return;
                 }
                 // Playback may have moved on to another item while the dialog was open.
@@ -716,7 +803,8 @@
                         storage,
                         current,
                         pending.resolution,
-                        pending.bitrate === initial.bitrate ? undefined : pending.bitrate
+                        pending.bitrate === initial.bitrate ? undefined : pending.bitrate,
+                        pending.force
                     );
                 } catch (err) {
                     console.error(LOG_PREFIX, 'could not change the stream', err);
@@ -729,11 +817,16 @@
                     return;
                 }
                 if (button.dataset.group) {
-                    pending[button.dataset.group] = Number(button.dataset.value);
+                    const val = Number(button.dataset.value);
+                    pending[button.dataset.group] = val;
+                    if (button.dataset.group === 'resolution') {
+                        pending.force = val > 0;
+                    }
                     update();
                 } else if (button === reset) {
                     pending.resolution = 0;
                     pending.bitrate = 0;
+                    pending.force = false;
                     commit();
                 } else if (button === apply) {
                     commit();
@@ -744,7 +837,9 @@
 
             dialog.addEventListener('click', e => activate(e.target.closest('button')));
             dialog.addEventListener('dblclick', e => {
-                if (e.target.closest('.rsOption')) {
+                const option = e.target.closest('.rsOption');
+                if (option) {
+                    activate(option);
                     commit();
                 }
             });
@@ -903,6 +998,221 @@
             }
         }
 
+        // ---- User Settings -> Resolution Selector
+
+        function isViewingOwnPreferences() {
+            try {
+                const hash = (win.location && win.location.hash) || '';
+                const qIndex = hash.indexOf('?');
+                if (qIndex === -1) {
+                    return true;
+                }
+                const params = new win.URLSearchParams(hash.slice(qIndex + 1));
+                const targetId = params.get('userId');
+                const api = win.ApiClient;
+                const currentId = api && typeof api.getCurrentUserId === 'function' ? api.getCurrentUserId() : null;
+                return !targetId || !currentId || targetId === currentId;
+            } catch (err) {
+                return true;
+            }
+        }
+
+        function closePrefsModal() {
+            if (prefsModal) {
+                const current = prefsModal;
+                prefsModal = null;
+                current.close();
+            }
+        }
+
+        function openPrefsModal(anchor) {
+            closePrefsModal();
+            const prefs = readPreferences(storage);
+
+            const container = el(doc, 'div', 'dialogContainer rsContainer rsPrefsContainer');
+            const dialog = el(doc, 'div', 'dialog opened rsDialog rsPrefsDialog');
+            dialog.setAttribute('role', 'dialog');
+            dialog.setAttribute('aria-modal', 'true');
+            dialog.setAttribute('aria-labelledby', 'rsPrefsTitle');
+
+            const header = el(doc, 'div', 'rsHeader');
+            const title = el(doc, 'h2', 'rsTitle', 'Resolution Selector');
+            title.id = 'rsPrefsTitle';
+            header.appendChild(title);
+            header.appendChild(el(doc, 'div', 'rsSource', 'Saved for this browser only'));
+
+            const body = el(doc, 'div', 'rsPrefsBody');
+
+            function buildSelectField(id, labelText, choices, selectedValue, helpText) {
+                const field = el(doc, 'div', 'rsField');
+                const label = el(doc, 'label', 'rsFieldLabel', labelText);
+                label.htmlFor = id;
+                const select = el(doc, 'select', 'rsSelect');
+                select.id = id;
+                choices.forEach(c => {
+                    const opt = doc.createElement('option');
+                    opt.value = String(c.value);
+                    opt.textContent = c.label;
+                    if (String(c.value) === String(selectedValue)) {
+                        opt.selected = true;
+                    }
+                    select.appendChild(opt);
+                });
+                const help = el(doc, 'div', 'rsFieldHelp', helpText);
+                field.appendChild(label);
+                field.appendChild(select);
+                field.appendChild(help);
+                return { field, select };
+            }
+
+            const resChoices = [{ value: 0, label: 'Source (Direct / Auto)' }]
+                .concat(RESOLUTIONS.map(r => ({ value: r.width, label: r.name })));
+            const resField = buildSelectField(
+                'rsPrefDefaultRes',
+                'Default resolution',
+                resChoices,
+                prefs.defaultResolution,
+                'Applied automatically on startup and whenever the resolution resets.'
+            );
+
+            const modeField = buildSelectField(
+                'rsPrefDefaultMode',
+                'Default resolution behavior',
+                [
+                    { value: 'cap', label: 'Cap only (direct play at or below resolution)' },
+                    { value: 'reencode', label: 'Force re-encode (always transcode on server)' }
+                ],
+                prefs.defaultMode,
+                'Controls whether the saved default resolution only caps larger videos or always re-encodes.'
+            );
+
+            const resetField = buildSelectField(
+                'rsPrefResetBehavior',
+                'After changing resolution in the player',
+                [
+                    { value: 'keep', label: 'Keep selected' },
+                    { value: 'stop', label: 'Reset to default when leaving player' },
+                    { value: 'video', label: 'Reset to default on every video' }
+                ],
+                prefs.resetBehavior,
+                '"Reset when leaving player" keeps your choice while binge-watching episodes and resets once you exit.'
+            );
+
+            function syncModeState() {
+                const isSource = Number(resField.select.value) === 0;
+                modeField.select.disabled = isSource;
+                setClass(modeField.field, 'rsFieldDisabled', isSource);
+            }
+            resField.select.addEventListener('change', syncModeState);
+            syncModeState();
+
+            body.appendChild(resField.field);
+            body.appendChild(modeField.field);
+            body.appendChild(resetField.field);
+
+            const footer = el(doc, 'div', 'rsFooter');
+            const cancel = el(doc, 'button', 'rsAction rsCancel', 'Cancel');
+            const save = el(doc, 'button', 'rsAction rsApply', 'Save');
+            cancel.type = 'button';
+            save.type = 'button';
+            footer.appendChild(cancel);
+            footer.appendChild(save);
+
+            dialog.appendChild(header);
+            dialog.appendChild(body);
+            dialog.appendChild(footer);
+            container.appendChild(dialog);
+
+            cancel.addEventListener('click', closePrefsModal);
+            save.addEventListener('click', () => {
+                const saved = writePreferences(storage, {
+                    defaultResolution: Number(resField.select.value),
+                    defaultMode: modeField.select.value,
+                    resetBehavior: resetField.select.value
+                });
+                applyDefaultPreference(storage, saved);
+                refreshPreferencesEntry();
+                refreshButton();
+                closePrefsModal();
+            });
+
+            let pressedOutside = false;
+            container.addEventListener('mousedown', e => {
+                pressedOutside = e.target === container;
+            });
+            container.addEventListener('click', e => {
+                if (e.target === container && pressedOutside) {
+                    closePrefsModal();
+                }
+            });
+
+            function onKey(e) {
+                if (e.key === 'Escape' || e.key === 'Esc') {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    closePrefsModal();
+                }
+            }
+
+            const closeEvents = ['popstate', 'hashchange'];
+            win.addEventListener('keydown', onKey, true);
+            closeEvents.forEach(name => win.addEventListener(name, closePrefsModal));
+
+            prefsModal = {
+                close() {
+                    win.removeEventListener('keydown', onKey, true);
+                    closeEvents.forEach(name => win.removeEventListener(name, closePrefsModal));
+                    container.remove();
+                    if (anchor && anchor.isConnected) {
+                        anchor.focus({ preventScroll: true });
+                    }
+                }
+            };
+
+            doc.body.appendChild(container);
+            resField.select.focus({ preventScroll: true });
+        }
+
+        function refreshPreferencesEntry() {
+            const page = doc.getElementById('myPreferencesMenuPage');
+            if (!page) {
+                return;
+            }
+            const existing = page.querySelector('.lnkResolutionSelectorPreferences');
+            if (!transcodingAllowed || !isViewingOwnPreferences()) {
+                if (existing) {
+                    existing.remove();
+                }
+                return;
+            }
+            const section = page.querySelector('.verticalSection');
+            if (!section) {
+                return;
+            }
+            const summaryText = formatPreferencesSummary(readPreferences(storage));
+            if (existing) {
+                const summary = existing.querySelector('.rsPrefsSummary');
+                if (summary && summary.textContent !== summaryText) {
+                    summary.textContent = summaryText;
+                }
+                return;
+            }
+
+            const button = el(doc, 'button', 'lnkResolutionSelectorPreferences listItem-border rsPrefsLink');
+            button.type = 'button';
+            const item = el(doc, 'div', 'listItem');
+            const icon = el(doc, 'span', 'material-icons listItemIcon listItemIcon-transparent high_quality');
+            icon.setAttribute('aria-hidden', 'true');
+            const body = el(doc, 'div', 'listItemBody two-line');
+            body.appendChild(el(doc, 'div', 'listItemBodyText', 'Resolution Selector'));
+            body.appendChild(el(doc, 'div', 'listItemBodyText secondary rsPrefsSummary', summaryText));
+            item.appendChild(icon);
+            item.appendChild(body);
+            button.appendChild(item);
+            button.addEventListener('click', () => openPrefsModal(button));
+            section.appendChild(button);
+        }
+
         // ---- wiring
 
         function onMutations(mutations) {
@@ -921,28 +1231,62 @@
                     }
                 });
             });
-            if (elementsAdded && config.showOsdButton) {
-                refreshButton();
+            if (elementsAdded) {
+                if (config.showOsdButton) {
+                    refreshButton();
+                }
+                refreshPreferencesEntry();
             }
         }
 
         return {
             attach(manager) {
                 playbackManager = manager;
-                hookPlaybackInfo(win, () => transcodingAllowed && readLimit(storage) > 0);
+                hookPlaybackInfo(win, () => transcodingAllowed && readForceReencode(storage));
+
+                // Wrap nextTrack/previousTrack so "Reset on every video" resets before getDeviceProfile runs.
+                ['nextTrack', 'previousTrack'].forEach(methodName => {
+                    const orig = manager[methodName];
+                    if (typeof orig === 'function' && !orig.__rsWrapped) {
+                        const wrapped = function () {
+                            const prefs = readPreferences(storage);
+                            if (prefs.resetBehavior === 'video') {
+                                applyDefaultPreference(storage, prefs);
+                            }
+                            return orig.apply(this, arguments);
+                        };
+                        wrapped.__rsWrapped = true;
+                        manager[methodName] = wrapped;
+                    }
+                });
+
+                // If nothing is currently playing on startup, apply configured default when reset is active
+                // (covers closing a tab mid-video) or when a default resolution is set with no active limit.
+                if (!readPlayback(manager)) {
+                    const startupPrefs = readPreferences(storage);
+                    if (startupPrefs.resetBehavior !== 'keep') {
+                        applyDefaultPreference(storage, startupPrefs);
+                    }
+                }
+
                 const refresh = () => {
                     checkPolicy();
                     if (config.showOsdButton) {
                         refreshButton();
                     }
+                    refreshPreferencesEntry();
                 };
 
                 new win.MutationObserver(onMutations).observe(doc.documentElement, { childList: true, subtree: true });
                 win.addEventListener('storage', refresh);
                 if (win.Events && typeof win.Events.on === 'function') {
                     ['playbackstart', 'playerchange'].forEach(name => win.Events.on(manager, name, refresh));
-                    win.Events.on(manager, 'playbackstop', () => {
+                    win.Events.on(manager, 'playbackstop', (e, stopInfo) => {
                         closePopover();
+                        const prefs = readPreferences(storage);
+                        if (shouldResetOnStop(prefs, stopInfo)) {
+                            applyDefaultPreference(storage, prefs);
+                        }
                         refresh();
                     });
                 }
@@ -982,7 +1326,13 @@
         patchPlaybackInfoBody,
         hookPlaybackInfo,
         readLimit,
+        readForceReencode,
         writeLimit,
+        readPreferences,
+        writePreferences,
+        applyDefaultPreference,
+        shouldResetOnStop,
+        formatPreferencesSummary,
         getResolutionOptions,
         getBitrateOptions,
         findSelectedBitrate,

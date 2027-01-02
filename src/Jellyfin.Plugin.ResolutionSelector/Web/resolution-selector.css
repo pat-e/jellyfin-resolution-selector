@@ -261,3 +261,80 @@
         max-height: none;
     }
 }
+
+/* User Settings -> Resolution Selector menu link and modal */
+.rsPrefsLink {
+    display: block;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.rsPrefsContainer {
+    background: rgba(0, 0, 0, 0.62);
+}
+
+.rsPrefsDialog {
+    width: 32em;
+}
+
+.rsPrefsBody {
+    display: flex;
+    flex-direction: column;
+    gap: 1.15em;
+    padding: 1.1em 1.2em;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    overflow-y: auto;
+}
+
+.rsField {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4em;
+}
+
+.rsField.rsFieldDisabled {
+    opacity: 0.5;
+}
+
+.rsFieldLabel {
+    color: #fff;
+    font-size: 0.95em;
+    font-weight: 500;
+}
+
+.rsSelect {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 2.6em;
+    padding: 0.45em 0.7em;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 0.25em;
+    background: #2b2b2b;
+    color: #fff;
+    font: inherit;
+    cursor: pointer;
+}
+
+.rsSelect:focus {
+    outline: none;
+    border-color: #00a4dc;
+    box-shadow: 0 0 0 1px #00a4dc;
+}
+
+.rsSelect:disabled {
+    cursor: default;
+}
+
+.rsFieldHelp {
+    color: rgba(255, 255, 255, 0.62);
+    font-size: 0.82em;
+    line-height: 1.35;
+}

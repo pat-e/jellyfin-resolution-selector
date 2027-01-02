@@ -122,24 +122,105 @@ describe('captureFromEvents', () => {
 });
 
 describe('stored limit', () => {
-    it('writes the keys jellyfin-web reads', () => {
+    it('writes the keys jellyfin-web reads and the force re-encode flag', () => {
         const storage = createStorage();
-        client.writeLimit(storage, 1920);
-        assert.deepEqual(storage.dump(), { maxVideoWidth: '1920', limitSupportedVideoResolution: 'true' });
+        client.writeLimit(storage, 1920, true);
+        assert.deepEqual(storage.dump(), {
+            maxVideoWidth: '1920',
+            limitSupportedVideoResolution: 'true',
+            rsForceReencode: 'true'
+        });
         assert.equal(client.readLimit(storage), 1920);
+        assert.equal(client.readForceReencode(storage), true);
+
+        client.writeLimit(storage, 1920, false);
+        assert.equal(client.readLimit(storage), 1920);
+        assert.equal(client.readForceReencode(storage), false);
     });
 
-    it('Auto disables the limit', () => {
-        const storage = createStorage({ maxVideoWidth: '1280', limitSupportedVideoResolution: 'true' });
-        client.writeLimit(storage, 0);
-        assert.deepEqual(storage.dump(), { maxVideoWidth: '0', limitSupportedVideoResolution: 'false' });
+    it('Source disables both the limit and forced re-encode', () => {
+        const storage = createStorage({ maxVideoWidth: '1280', limitSupportedVideoResolution: 'true', rsForceReencode: 'true' });
+        client.writeLimit(storage, 0, true);
+        assert.deepEqual(storage.dump(), {
+            maxVideoWidth: '0',
+            limitSupportedVideoResolution: 'false',
+            rsForceReencode: 'false'
+        });
         assert.equal(client.readLimit(storage), 0);
+        assert.equal(client.readForceReencode(storage), false);
     });
 
     it('ignores a width that is not enforced, garbage, and blocked storage', () => {
         assert.equal(client.readLimit(createStorage({ maxVideoWidth: '1920' })), 0);
         assert.equal(client.readLimit(createStorage({ maxVideoWidth: 'x', limitSupportedVideoResolution: 'true' })), 0);
         assert.equal(client.readLimit({ getItem() { throw new Error('denied'); } }), 0);
+        assert.equal(client.readForceReencode(createStorage({ maxVideoWidth: '1920', limitSupportedVideoResolution: 'true' })), false);
+    });
+});
+
+describe('user preferences', () => {
+    it('defaults to Source, cap only, and keep selected', () => {
+        const storage = createStorage();
+        assert.deepEqual(client.readPreferences(storage), {
+            defaultResolution: 0,
+            defaultMode: 'cap',
+            resetBehavior: 'keep'
+        });
+        assert.equal(client.formatPreferencesSummary(client.readPreferences(storage)), 'Source · Keep selected');
+    });
+
+    it('persists valid preferences and sanitizes unknown values', () => {
+        const storage = createStorage();
+        const saved = client.writePreferences(storage, {
+            defaultResolution: 1920,
+            defaultMode: 'reencode',
+            resetBehavior: 'stop'
+        });
+        assert.deepEqual(saved, { defaultResolution: 1920, defaultMode: 'reencode', resetBehavior: 'stop' });
+        assert.deepEqual(client.readPreferences(storage), saved);
+        assert.equal(
+            client.formatPreferencesSummary(saved),
+            '1080p (Force re-encode) · Reset when leaving player'
+        );
+
+        const sanitized = client.writePreferences(storage, {
+            defaultResolution: 9999,
+            defaultMode: 'bogus',
+            resetBehavior: 'invalid'
+        });
+        assert.deepEqual(sanitized, { defaultResolution: 0, defaultMode: 'cap', resetBehavior: 'keep' });
+    });
+
+    it('applies default preference in cap-only or force-reencode mode', () => {
+        const storage = createStorage();
+        client.applyDefaultPreference(storage, { defaultResolution: 1920, defaultMode: 'cap', resetBehavior: 'stop' });
+        assert.equal(client.readLimit(storage), 1920);
+        assert.equal(client.readForceReencode(storage), false);
+
+        client.applyDefaultPreference(storage, { defaultResolution: 1920, defaultMode: 'reencode', resetBehavior: 'stop' });
+        assert.equal(client.readLimit(storage), 1920);
+        assert.equal(client.readForceReencode(storage), true);
+
+        client.applyDefaultPreference(storage, { defaultResolution: 0, defaultMode: 'reencode', resetBehavior: 'video' });
+        assert.equal(client.readLimit(storage), 0);
+        assert.equal(client.readForceReencode(storage), false);
+    });
+
+    it('evaluates reset behavior across stop, next episode, every video, and remote players', () => {
+        const exiting = { player: { isLocalPlayer: true }, nextItem: null, nextMediaType: null };
+        const nextEpisode = { player: { isLocalPlayer: true }, nextItem: { Id: 'ep2' }, nextMediaType: 'Video' };
+        const remote = { player: { isLocalPlayer: false }, nextItem: null, nextMediaType: null };
+
+        assert.equal(client.shouldResetOnStop({ resetBehavior: 'keep' }, exiting), false);
+        assert.equal(client.shouldResetOnStop({ resetBehavior: 'keep' }, nextEpisode), false);
+
+        assert.equal(client.shouldResetOnStop({ resetBehavior: 'stop' }, exiting), true);
+        assert.equal(client.shouldResetOnStop({ resetBehavior: 'stop' }, nextEpisode), false);
+        assert.equal(client.shouldResetOnStop({ resetBehavior: 'stop' }, remote), false);
+
+        assert.equal(client.shouldResetOnStop({ resetBehavior: 'video' }, exiting), true);
+        assert.equal(client.shouldResetOnStop({ resetBehavior: 'video' }, nextEpisode), true);
+        assert.equal(client.shouldResetOnStop({ resetBehavior: 'video' }, remote), false);
     });
 });
 
@@ -338,11 +419,20 @@ describe('applySelection', () => {
         assert.deepEqual(storage.dump(), { maxVideoWidth: '-1' });
     });
 
+    it('switches from cap-only to forced re-encode when the same resolution is re-selected manually', () => {
+        const storage = createStorage({ maxVideoWidth: '1920', limitSupportedVideoResolution: 'true', rsForceReencode: 'false' });
+        const manager = createManager();
+        client.applySelection(manager, storage, client.readPlayback(manager), 1920, undefined, true);
+        assert.equal(client.readLimit(storage), 1920);
+        assert.equal(client.readForceReencode(storage), true);
+        assert.equal(manager.calls.length, 1);
+    });
+
     it('restores the previous limit if the switch fails', () => {
-        const storage = createStorage({ maxVideoWidth: '1280' });
+        const storage = createStorage({ maxVideoWidth: '1280', rsForceReencode: 'false' });
         const manager = createManager({ setMaxStreamingBitrate() { throw new Error('no item'); } });
         assert.throws(() => client.applySelection(manager, storage, client.readPlayback(manager), 1920, 0), /no item/);
-        assert.deepEqual(storage.dump(), { maxVideoWidth: '1280' });
+        assert.deepEqual(storage.dump(), { maxVideoWidth: '1280', rsForceReencode: 'false' });
     });
 });
 

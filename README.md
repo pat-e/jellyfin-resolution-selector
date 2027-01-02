@@ -11,6 +11,7 @@ Jellyfin's built-in Quality menu only caps **bitrate**, so low-bitrate 4K AV1/HE
 - **Real resolution cap + forced re-encode per browser** — Choose **Source** for untouched direct play, or pick any explicit resolution (`360p` to `4K`) to force a server-side video transcode at that resolution (even 1:1 with the source to work around problematic AV1/10-bit streams in browsers) without affecting other devices or native apps.
 - **Resolution + bitrate in one switch** — Adjust resolution, bitrate, or both together and apply in a single stream restart from the exact timestamp.
 - **Native player integration** — Adds an **HQ / active-cap** button (showing e.g. `1080p` when capped) right next to the settings gear, plus a **Resolution** entry inside the settings menu.
+- **Per-browser user preferences** — Under **User icon → Settings → Resolution Selector**, each browser can choose its own default resolution, **Cap only** vs **Force re-encode** default behavior, and whether changes in the player persist, reset when leaving the player (binge-watch friendly), or reset on every video.
 - **Works everywhere in the web client** — Mouse, touch, keyboard navigation, and TV remote support; automatically hidden for users without transcoding permission or when casting to remote players.
 - **Non-destructive delivery** — Injected cleanly at request time via the [File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation) plugin, so Jellyfin web updates never break it.
 

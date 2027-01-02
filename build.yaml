@@ -1,7 +1,7 @@
 ---
 name: "Resolution Selector"
 guid: "6b9229d9-2ae7-4480-9f2e-fe431c35f7ba"
-version: "1.0.3.0"
+version: "1.0.4.0"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 overview: "Resolution and bitrate selector for the web video player"
@@ -15,4 +15,4 @@ imageUrl: "https://raw.githubusercontent.com/pat-e/jellyfin-resolution-selector/
 artifacts:
   - "Jellyfin.Plugin.ResolutionSelector.dll"
 changelog: >
-  Hide resolution presets strictly above the source video (unless currently active) to avoid implying upscaling, with a 2% / aspect-aware tolerance so slightly cropped (e.g. 1918×800), slightly wider (e.g. 854×480), or 4:3 rips stay in their proper resolution tier.
+  Add per-browser Settings -> Resolution Selector preferences: configure a default resolution, choose Cap only (direct play at or below) vs Force re-encode for that default, and choose whether player changes stay selected, reset when leaving the player (binge-watch friendly), or reset on every video.
