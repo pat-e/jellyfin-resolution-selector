@@ -44,6 +44,9 @@ def main() -> None:
 
     path = ROOT / "manifest.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
+    image_match = re.search(r'^imageUrl: "(.+)"$', build, re.M)
+    if image_match:
+        manifest[0]["imageUrl"] = image_match.group(1)
     versions = [entry] + [v for v in manifest[0]["versions"] if v["version"] != version]
     versions.sort(key=lambda v: tuple(map(int, v["version"].split("."))), reverse=True)
     manifest[0]["versions"] = versions

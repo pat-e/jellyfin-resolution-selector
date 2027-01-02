@@ -11,6 +11,7 @@ description: >
   it from the current position. Requires the File Transformation plugin.
 category: "General"
 owner: "pat-e"
+imageUrl: "https://raw.githubusercontent.com/pat-e/jellyfin-resolution-selector/main/docs/logo.png"
 artifacts:
   - "Jellyfin.Plugin.ResolutionSelector.dll"
 changelog: >
