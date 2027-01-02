@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/pat-e/jellyfin-resolution-selector/main/docs/logo.png",
     "versions": [
       {
+        "version": "1.0.4.0",
+        "changelog": "Add per-browser Settings -> Resolution Selector preferences: configure a default resolution, choose Cap only (direct play at or below) vs Force re-encode for that default, and choose whether player changes stay selected, reset when leaving the player (binge-watch friendly), or reset on every video.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/pat-e/jellyfin-resolution-selector/releases/download/v1.0.4.0/Jellyfin.Plugin.ResolutionSelector_1.0.4.0.zip",
+        "checksum": "b85e7907a661ccb50401da14a9959ee0",
+        "timestamp": "2027-01-02T10:13:03Z"
+      },
+      {
         "version": "1.0.3.0",
         "changelog": "Hide resolution presets strictly above the source video (unless currently active) to avoid implying upscaling, with a 2% / aspect-aware tolerance so slightly cropped (e.g. 1918×800), slightly wider (e.g. 854×480), or 4:3 rips stay in their proper resolution tier.",
         "targetAbi": "12.0.0.0",
