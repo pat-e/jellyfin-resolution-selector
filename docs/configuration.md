@@ -19,6 +19,8 @@ The top of the page also shows live server status from `GET /ResolutionSelector/
 
 Open **User icon → Settings → Resolution Selector** to configure how the selector behaves on that specific browser/device (stored in `localStorage`, so e.g. a mini-PC and your main desktop stay completely independent even under the same Jellyfin account):
 
+![Per-browser Resolution Selector preferences dialog](settings-screenshot.webp)
+
 | Setting | Default | Options |
 | --- | --- | --- |
 | **Default resolution** | `Source` | `Source`, `4K`, `1440p`, `1080p`, `720p`, `480p`, `360p` |
