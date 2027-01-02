@@ -23,12 +23,10 @@ Jellyfin's built-in Quality menu only caps **bitrate**, so low-bitrate 4K AV1/HE
 
 ## Quick start
 
-1. In Jellyfin, open **Dashboard → Plugins → Manage Repositories**.
-2. Add both plugin repositories:
-   - **File Transformation:** `https://www.iamparadox.dev/jellyfin/plugins/manifest.json`
+1. Install the **[File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation#installation)** plugin first (follow its GitHub installation instructions for its current repository URL).
+2. In Jellyfin, open **Dashboard → Plugins → Manage Repositories** and add this repository:
    - **Resolution Selector:** `https://raw.githubusercontent.com/pat-e/jellyfin-resolution-selector/main/manifest.json`
-3. Open **Catalog**, install **File Transformation** (if not already installed) and **Resolution Selector**.
-4. Restart Jellyfin and reload the web client.
+3. Open **Catalog**, install **Resolution Selector**, restart Jellyfin, and reload the web client.
 
 To verify the hook is active, open **Dashboard → Plugins → Resolution Selector** — both File Transformation status checks should show green.
 
