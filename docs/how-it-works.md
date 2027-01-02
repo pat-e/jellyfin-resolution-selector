@@ -36,7 +36,7 @@ When any explicit resolution is selected (including 1:1 with the source, marked 
 | 480p | 852 |
 | 360p | 640 |
 
-Entries strictly above the source resolution are marked **Above source** (the server will not upscale beyond the original dimensions); the entry matching the source is marked **Re-encode**.
+Presets strictly above the source resolution are hidden (unless one is already selected from a previous video) so the menu never implies upscaling. A small 2% and height-aware tolerance keeps slightly cropped rips (such as `1918×800`), slightly wider rips (such as `854×480`), and 4:3 videos (`1440×1080`) in their proper tier; the tier matching the source is marked **Re-encode**.
 
 Bitrates follow Jellyfin's Quality menu (one step above the source and everything below it, with 50% headroom for HEVC, AV1, and VP9 sources), and always keep options up to **20 Mbps** available for home/LAN playback so low-bitrate 4K AV1 files can still transcode with plenty of headroom. Bitrates above the source's normal step are marked **Home**.
 

@@ -144,11 +144,21 @@ describe('stored limit', () => {
 });
 
 describe('resolution options', () => {
-    it('marks the source preset as Re-encode and presets strictly above it as Above source', () => {
-        const options = client.getResolutionOptions(1920, 0);
+    it('hides presets strictly above the source and marks the source tier as Re-encode', () => {
+        const options = client.getResolutionOptions(1920, 0, 804);
         assert.deepEqual(options.map(o => [o.value, o.name, o.note, !!o.noEffect]), [
             [0, 'Source', 'Direct / Auto', false],
-            [3840, '4K', 'Above source', true],
+            [1920, '1080p', 'Re-encode', false],
+            [1280, '720p', undefined, false],
+            [852, '480p', undefined, false],
+            [640, '360p', undefined, false]
+        ]);
+    });
+
+    it('keeps a currently selected above-source preset visible so the viewer can see and change it', () => {
+        const options = client.getResolutionOptions(1920, 2560, 804);
+        assert.deepEqual(options.map(o => [o.value, o.name, o.note, !!o.noEffect]), [
+            [0, 'Source', 'Direct / Auto', false],
             [2560, '1440p', 'Above source', true],
             [1920, '1080p', 'Re-encode', false],
             [1280, '720p', undefined, false],
@@ -157,16 +167,33 @@ describe('resolution options', () => {
         ]);
     });
 
-    it('marks nothing when the source is unknown or larger than every preset', () => {
-        for (const width of [0, 7680]) {
-            assert.ok(client.getResolutionOptions(width, 0).every(o => !o.noEffect));
-        }
+    it('handles slightly cropped, slightly wider, and 4:3 rips without misclassifying their tier', () => {
+        // Slightly cropped 1080p stays in 1080p (does not downgrade to 720p)
+        const cropped = client.getResolutionOptions(1918, 0, 800);
+        assert.deepEqual(cropped.map(o => o.name), ['Source', '1080p', '720p', '480p', '360p']);
+        assert.equal(cropped[1].note, 'Re-encode');
+
+        // Slightly wider 1080p (within 2% tolerance) stays in 1080p (does not jump up to 1440p)
+        const slightlyWide = client.getResolutionOptions(1924, 0, 1080);
+        assert.deepEqual(slightlyWide.map(o => o.name), ['Source', '1080p', '720p', '480p', '360p']);
+
+        // 4:3 1080p Blu-ray (1440×1080) maps to 1080p via height
+        const fourByThree = client.getResolutionOptions(1440, 0, 1080);
+        assert.deepEqual(fourByThree.map(o => o.name), ['Source', '1080p', '720p', '480p', '360p']);
+        assert.equal(fourByThree[1].note, 'Re-encode');
+
+        // Standard 854×480 / 720×480 stays in 480p
+        const sd = client.getResolutionOptions(854, 0, 480);
+        assert.deepEqual(sd.map(o => o.name), ['Source', '480p', '360p']);
+        assert.equal(sd[1].note, 'Re-encode');
     });
 
-    it('matches a source between two presets to the next larger one as Re-encode', () => {
-        const match = client.getResolutionOptions(1916, 0).find(o => o.note === 'Re-encode');
-        assert.equal(match.value, 1920);
-        assert.ok(!match.noEffect);
+    it('shows all presets when the source is unknown or larger than every preset', () => {
+        for (const width of [0, 7680]) {
+            const options = client.getResolutionOptions(width, 0);
+            assert.equal(options.length, 7);
+            assert.ok(options.every(o => !o.noEffect));
+        }
     });
 
     it('lists limits that were set in the Jellyfin settings', () => {

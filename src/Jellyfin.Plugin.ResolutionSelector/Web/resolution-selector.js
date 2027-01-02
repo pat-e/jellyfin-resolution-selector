@@ -134,26 +134,40 @@
     /**
      * Resolution choices. Source plays the original stream without forcing transcoding.
      * Selecting an explicit resolution caps width and forces a server re-encode, even at 1:1 source resolution.
-     * A limit set elsewhere that is not one of our presets gets its own entry.
+     * Presets strictly above the source are hidden (unless currently selected) to avoid implying upscaling,
+     * with a small tolerance so slightly cropped (e.g. 1918×800) or slightly wider (e.g. 854×480) rips stay in their tier.
      */
-    function getResolutionOptions(sourceWidth, currentLimit) {
-        const options = RESOLUTIONS.map(r => ({ value: r.width, name: r.name }));
+    function getResolutionOptions(sourceWidth, currentLimit, sourceHeight) {
+        let options = RESOLUTIONS.map(r => ({ value: r.width, name: r.name }));
         if (currentLimit && !options.some(o => o.value === currentLimit)) {
             options.push({ value: currentLimit, name: formatLimit(currentLimit) });
             options.sort((a, b) => (b.value < 0 ? Infinity : b.value) - (a.value < 0 ? Infinity : a.value));
         }
 
-        if (sourceWidth > 0) {
-            const fitting = options.filter(o => o.value >= sourceWidth);
+        const effectiveWidth = Math.max(
+            sourceWidth > 0 ? sourceWidth : 0,
+            sourceHeight > 0 ? Math.round(sourceHeight * 16 / 9) : 0
+        );
+
+        if (effectiveWidth > 0) {
+            const fitting = options.filter(o =>
+                o.value > 0 && o.value + Math.max(16, Math.round(o.value * 0.02)) >= effectiveWidth
+            );
             const sourceOption = fitting[fitting.length - 1];
-            fitting.forEach(o => {
-                if (o === sourceOption) {
-                    o.note = 'Re-encode';
-                } else {
-                    o.noEffect = true;
-                    o.note = 'Above source';
-                }
-            });
+            if (sourceOption) {
+                sourceOption.note = 'Re-encode';
+                options = options.filter(o => {
+                    if (o.value > sourceOption.value) {
+                        if (o.value === currentLimit) {
+                            o.noEffect = true;
+                            o.note = 'Above source';
+                            return true;
+                        }
+                        return false;
+                    }
+                    return true;
+                });
+            }
         }
 
         options.unshift({ value: 0, name: 'Source', note: 'Direct / Auto' });
@@ -653,7 +667,7 @@
 
             const columns = el(doc, 'div', 'rsColumns');
             const groups = {
-                resolution: buildColumn('Resolution', 'resolution', getResolutionOptions(playback.width, limit)),
+                resolution: buildColumn('Resolution', 'resolution', getResolutionOptions(playback.width, limit, playback.height)),
                 bitrate: buildColumn('Bitrate', 'bitrate', bitrateOptions,
                     formatDetectedBitrate(playback))
             };
